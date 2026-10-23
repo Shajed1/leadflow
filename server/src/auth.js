@@ -11,7 +11,9 @@ const COMMON=['password','123456','qwerty','letmein','welcome','admin123','ilove
 const DUMMY=await argon2.hash('dummy-password-for-timing'),sha=x=>crypto.createHash('sha256').update(x).digest('hex'),J={algorithms:['HS256'],issuer:'leadflow',audience:'leadflow-web'};
 export const hash=p=>argon2.hash(p,{type:argon2.argon2id,memoryCost:19456,timeCost:2,parallelism:1});
 export const genPw=()=>crypto.randomBytes(9).toString('base64url')+'Aa1!';
-export const pub=u=>({id:u.id,name:u.name,username:u.username,role:u.role,isActive:u.isActive,mustChangePassword:u.mustChangePassword,monthlyTarget:u.monthlyTarget,totpEnabled:u.totpEnabled,needs2fa:u.role==='admin'&&cfg.isProd&&!u.totpEnabled});
+export const isSuperAdmin=(u)=>Boolean(u&&u.isActive&&(u.role==='superadmin'||u.isSuperAdmin===true||(u.role==='admin'&&u.username===(cfg.ADMIN_USERNAME||'admin'))));
+export const superAdminOnly=(q,s,n)=>isSuperAdmin(q.user)?n():s.status(403).json({error:'Super Admin access required',code:'SUPERADMIN_REQUIRED'});
+export const pub=u=>({id:u.id,name:u.name,username:u.username,role:u.role,isSuperAdmin:isSuperAdmin(u),isActive:u.isActive,mustChangePassword:u.mustChangePassword,monthlyTarget:u.monthlyTarget,totpEnabled:u.totpEnabled,needs2fa:(u.role==='admin'||u.role==='superadmin')&&cfg.isProd&&!u.totpEnabled});
 const base={httpOnly:true,secure:cfg.isProd,sameSite:'strict',path:'/'};
 async function issue(res,u,family){const raw=crypto.randomBytes(32).toString('hex');
 await RefreshToken.create({user:u.id,hash:sha(raw),family:family||crypto.randomUUID(),expiresAt:new Date(Date.now()+7*864e5)});
@@ -22,7 +24,7 @@ if(!u||!u.isActive||u.tokenVersion!==p.tv)return s.status(401).json({error:'Unau
 if(u.role==='admin'&&u.lastSeen&&Date.now()-u.lastSeen>30*60e3)return s.status(401).json({error:'Session expired due to inactivity'});
 if((u.mustChangePassword||(u.role==='admin'&&cfg.isProd&&!u.totpEnabled))&&!['/me','/change-password','/logout','/2fa/setup','/2fa/enable'].includes(q.path))return s.status(403).json({error:'Password change or 2FA setup required'});
 if(!u.lastSeen||Date.now()-u.lastSeen>6e4)User.updateOne({_id:u.id},{lastSeen:new Date()}).catch(()=>{});q.user=u;n()}catch{s.status(401).json({error:'Unauthorized'})}};
-export const role=(...r)=>(q,s,n)=>r.includes(q.user.role)?n():s.status(403).json({error:'Forbidden'});
+export const role=(...r)=>(q,s,n)=>q.user&&(r.includes(q.user.role)||(r.includes('admin')&&isSuperAdmin(q.user)))?n():s.status(403).json({error:'Forbidden'});
 const r=Router();
 r.get('/csrf',(q,s)=>{s.cookie(CSRF,crypto.randomBytes(24).toString('hex'),{...base,httpOnly:false,maxAge:864e5});s.json({ok:true})});
 r.post('/login',rl(5,15*60e3),v(z.object({username:z.string().min(1).max(40),password:z.string().min(1).max(128),code:z.string().max(20).optional()}).strict()),async(q,s)=>{

@@ -1,0 +1,217 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import request from 'supertest';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import mongoose from 'mongoose';
+import path from 'path';
+
+process.env.NODE_ENV = 'test';
+process.env.JWT_SECRET = 't'.repeat(48);
+process.env.MONGOMS_DOWNLOAD_DIR = path.resolve(
+  import.meta.dirname,
+  '../../node_modules/.cache/mongodb-memory-server'
+);
+
+const { app } = await import('../src/app.js');
+const { User, Lead, Payment, CopilotPendingAction, CopilotConversation } = await import('../src/models.js');
+const { hash } = await import('../src/auth.js');
+
+let mem, superAdmin, regularAdmin, agentUser, testLead;
+const PW = 'Str0ngPassw0rd!';
+const tok = r => /csrf_token=([^;]+)/.exec(r.headers['set-cookie'].join(';'))[1];
+
+async function login(u, p = PW) {
+  const a = request.agent(app);
+  const t0 = tok(await a.get('/api/v1/auth/csrf'));
+  const l = await a
+    .post('/api/v1/auth/login')
+    .set('X-CSRF-Token', t0)
+    .send({ username: u, password: p });
+  return { a, l, t: l.status === 200 ? tok(l) : t0 };
+}
+
+before(async () => {
+  mem = await MongoMemoryServer.create();
+  await mongoose.connect(mem.getUri('test-copilot'));
+  const h = await hash(PW);
+
+  await User.create([
+    { name: 'Super Admin', username: 'super1', role: 'superadmin', isSuperAdmin: true, passwordHash: h, mustChangePassword: false },
+    { name: 'Regular Admin', username: 'regadmin', role: 'admin', isSuperAdmin: false, passwordHash: h, mustChangePassword: false },
+    { name: 'Agent', username: 'agent1', role: 'agent', passwordHash: h, mustChangePassword: false }
+  ]);
+
+  superAdmin = await User.findOne({ username: 'super1' });
+  regularAdmin = await User.findOne({ username: 'regadmin' });
+  agentUser = await User.findOne({ username: 'agent1' });
+
+  testLead = await Lead.create({
+    agent: agentUser.id,
+    createdBy: superAdmin.id,
+    company: 'Apex Global Technologies',
+    contact: 'John Apex',
+    jobTitle: 'VP Technology',
+    phone: '+14165559988',
+    email: 'john@apexglobal.com',
+    address: '77 Bay Street, Toronto',
+    meetingDate: '2026-10-15',
+    meetingTime: '11:00',
+    status: 'passed',
+    feeCents: 1000000, // CA$10,000.00
+    paidCents: 400000,  // CA$4,000.00
+    payStatus: 'partial',
+    currency: 'CAD'
+  });
+
+  await Payment.create({
+    lead: testLead.id,
+    amountCents: 400000,
+    date: '2026-10-18',
+    method: 'Bank transfer',
+    reference: 'TXN-APEX-01',
+    recordedBy: superAdmin.id
+  });
+});
+
+after(async () => {
+  await mongoose.disconnect();
+  await mem.stop();
+});
+
+test('unauthenticated request to copilot endpoints is rejected with 401', async () => {
+  const res = await request(app).get('/api/v1/copilot/status');
+  assert.equal(res.status, 401);
+});
+
+test('agent role is forbidden from copilot endpoints (403)', async () => {
+  const { a, t } = await login('agent1');
+  const resStatus = await a.get('/api/v1/copilot/status');
+  assert.equal(resStatus.status, 403);
+  assert.equal(resStatus.body.code, 'SUPERADMIN_REQUIRED');
+
+  const resChat = await a.post('/api/v1/copilot/chat').set('X-CSRF-Token', t).send({ message: 'Hello' });
+  assert.equal(resChat.status, 403);
+});
+
+test('regular admin (non-superadmin) is forbidden from copilot endpoints (403)', async () => {
+  const { a, t } = await login('regadmin');
+  const resStatus = await a.get('/api/v1/copilot/status');
+  assert.equal(resStatus.status, 403);
+  assert.equal(resStatus.body.code, 'SUPERADMIN_REQUIRED');
+
+  const resHistory = await a.get('/api/v1/copilot/history');
+  assert.equal(resHistory.status, 403);
+});
+
+test('super admin can access copilot status and history', async () => {
+  const { a } = await login('super1');
+  const resStatus = await a.get('/api/v1/copilot/status');
+  assert.equal(resStatus.status, 200);
+  assert.equal(resStatus.body.ok, true);
+  assert.equal(resStatus.body.user.isSuperAdmin, true);
+
+  const resHistory = await a.get('/api/v1/copilot/history');
+  assert.equal(resHistory.status, 200);
+  assert.ok(Array.isArray(resHistory.body.conversation.messages));
+});
+
+test('copilot answers payment query with verified server calculations', async () => {
+  const { a, t } = await login('super1');
+  const res = await a.post('/api/v1/copilot/chat').set('X-CSRF-Token', t).send({
+    message: 'Apex Global koto payment koreche?'
+  });
+
+  assert.equal(res.status, 200);
+  assert.ok(res.body.content.length > 0);
+  assert.match(res.body.content, /Apex Global/i);
+  assert.match(res.body.content, /10,000|4,000|6,000/);
+});
+
+test('copilot answers dashboard summary queries with real metrics', async () => {
+  const { a, t } = await login('super1');
+  const res = await a.post('/api/v1/copilot/chat').set('X-CSRF-Token', t).send({
+    message: 'Give me a summary of our dashboard leads'
+  });
+
+  assert.equal(res.status, 200);
+  assert.match(res.body.content, /Passed/i);
+  assert.match(res.body.content, /Total Leads/i);
+});
+
+let pendingActionId;
+test('drafting a new lead returns a confirmation card requiring super admin approval', async () => {
+  const { a, t } = await login('super1');
+  const res = await a.post('/api/v1/copilot/chat').set('X-CSRF-Token', t).send({
+    message: 'Create a lead for Zenith Solutions with budget 5000 and contact person Sarah'
+  });
+
+  assert.equal(res.status, 200);
+  assert.ok(res.body.action, 'Should include pendingAction payload');
+  assert.equal(res.body.action.type, 'create_lead');
+  assert.match(res.body.action.summary, /Zenith Solutions/i);
+  pendingActionId = res.body.action.actionId;
+  assert.ok(pendingActionId);
+
+  // Verify lead does NOT exist yet in MongoDB before confirmation
+  const existsBefore = await Lead.exists({ company: 'Zenith Solutions' });
+  assert.equal(Boolean(existsBefore), false, 'Lead must not be inserted into DB before confirmation');
+});
+
+test('confirming pending action creates real lead in MongoDB', async () => {
+  const { a, t } = await login('super1');
+  const res = await a.post('/api/v1/copilot/confirm-action').set('X-CSRF-Token', t).send({
+    actionId: pendingActionId
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ok, true);
+
+  // Verify lead now exists in MongoDB
+  const createdLead = await Lead.findOne({ company: 'Zenith Solutions' }).select('+feeCents');
+  assert.ok(createdLead);
+  assert.equal(createdLead.company, 'Zenith Solutions');
+  assert.equal(createdLead.feeCents, 500000);
+});
+
+test('replaying a confirmed action is rejected', async () => {
+  const { a, t } = await login('super1');
+  const res = await a.post('/api/v1/copilot/confirm-action').set('X-CSRF-Token', t).send({
+    actionId: pendingActionId
+  });
+
+  assert.equal(res.status, 400);
+  assert.match(res.body.error, /already been confirmed/i);
+});
+
+test('cancelling a pending action works properly', async () => {
+  const { a, t } = await login('super1');
+  const draftRes = await a.post('/api/v1/copilot/chat').set('X-CSRF-Token', t).send({
+    message: 'Create a lead for Beta Corp'
+  });
+  const actId = draftRes.body.action.actionId;
+
+  const cancelRes = await a.post('/api/v1/copilot/cancel-action').set('X-CSRF-Token', t).send({
+    actionId: actId
+  });
+  assert.equal(cancelRes.status, 200);
+
+  // Trying to confirm cancelled action fails
+  const confRes = await a.post('/api/v1/copilot/confirm-action').set('X-CSRF-Token', t).send({
+    actionId: actId
+  });
+  assert.equal(confRes.status, 400);
+  assert.match(confRes.body.error, /already been cancelled/i);
+});
+
+test('revoking super admin privilege immediately revokes copilot access', async () => {
+  const { a, t } = await login('super1');
+  // Demote super1
+  await User.updateOne({ _id: superAdmin.id }, { $set: { role: 'admin', isSuperAdmin: false } });
+
+  const res = await a.get('/api/v1/copilot/status');
+  assert.equal(res.status, 403);
+  assert.equal(res.body.code, 'SUPERADMIN_REQUIRED');
+
+  // Restore super1
+  await User.updateOne({ _id: superAdmin.id }, { $set: { role: 'superadmin', isSuperAdmin: true } });
+});

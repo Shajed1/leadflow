@@ -4,6 +4,7 @@ import { Icon, Area, Stack, Donut, SC, LB } from "./charts";
 import { Sheets, AgentSheets, Reports } from "./calls.jsx";
 import { Delivered, MarkDelivered } from "./delivered.jsx";
 import { InvoicesPage, RequestInvoiceModal, InvBadge } from "./invoices.jsx";
+import { AICopilot } from "./copilot.jsx";
 import {
   Ctx,
   useA,
@@ -226,7 +227,7 @@ function ForcePw() {
 function Shell() {
   const { user, logout } = useA(),
     h = useHash(),
-    adm = user.role === "admin",
+    adm = user.role === "admin" || user.role === "superadmin" || Boolean(user.isSuperAdmin),
     [open, setOpen] = useState(false),
     [route, rid] = h.split("/");
   const nav = adm
@@ -355,6 +356,7 @@ function Shell() {
         </div>
         {page}
       </div>
+      {user?.isSuperAdmin && <AICopilot />}
     </div>
   );
 }
