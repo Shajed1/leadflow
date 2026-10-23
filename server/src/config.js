@@ -6,6 +6,7 @@ JWT_SECRET:z.string().min(32),ADMIN_USERNAME:z.string().default('admin'),ADMIN_P
 GEMINI_API_KEY:z.string().optional(),GEMINI_MODEL:z.string().default('gemini-1.5-flash'),
 OPENROUTER_API_KEY:z.string().optional(),OPENROUTER_MODEL:z.string().default('mistralai/ministral-3b-2512'),
 AI_PROVIDER:z.enum(['openrouter','gemini','mock']).default('openrouter'),
+SPEECH_SERVER_URL:z.string().default('http://127.0.0.1:18000'),SPEECH_API_KEY:z.string().optional(),
 N8N_WEBHOOK_URL:z.string().optional(),N8N_WEBHOOK_SECRET:z.string().optional(),
 COPILOT_MAX_TOKENS:z.coerce.number().int().default(1024),COPILOT_DAILY_LIMIT:z.coerce.number().int().default(200)});
 const p=s.safeParse(process.env);if(!p.success){console.error('Invalid environment:',p.error.issues.map(i=>i.path+': '+i.message).join('; '));process.exit(1)}

@@ -9,7 +9,7 @@ export const rl=(limit,windowMs=60e3)=>rateLimit({windowMs,limit,store:cfg.isPro
 export function security(app){app.disable('x-powered-by');app.set('trust proxy',cfg.isProd?1:0);
 app.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'",'https://fonts.googleapis.com'],fontSrc:["'self'",'https://fonts.gstatic.com'],imgSrc:["'self'",'data:'],connectSrc:["'self'"],objectSrc:["'none'"],baseUri:["'self'"],formAction:["'self'"],frameAncestors:["'none'"],upgradeInsecureRequests:cfg.isProd?[]:null}},
 hsts:{maxAge:63072000,includeSubDomains:true,preload:true},referrerPolicy:{policy:'strict-origin-when-cross-origin'},crossOriginOpenerPolicy:{policy:'same-origin'},crossOriginResourcePolicy:{policy:'same-origin'}}));
-app.use((q,s,n)=>{s.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');s.setHeader('Cache-Control','no-store');n()});
+app.use((q,s,n)=>{s.setHeader('Permissions-Policy','camera=(), microphone=(self), geolocation=()');s.setHeader('Cache-Control','no-store');n()});
 app.use(cors({origin:[cfg.CLIENT_ORIGIN],credentials:true,methods:['GET','POST','PUT','PATCH','DELETE'],allowedHeaders:['Content-Type','X-CSRF-Token']}));
 app.use(rl(100));app.use(express.json({limit:'10kb',type:'application/json'}));app.use(cookieParser());app.use(mongoSanitize());app.use(hpp())}
 export function csrf(q,s,n){if(['GET','HEAD','OPTIONS'].includes(q.method))return n();const o=q.get('origin');if(o&&o!==cfg.CLIENT_ORIGIN)return s.status(403).json({error:'Bad origin'});

@@ -2,9 +2,9 @@ import { useState, useEffect, useRef } from 'react';
 import { api } from './api';
 import { useA } from './ui';
 
-// Crisp SVG Icons (no raw emojis)
-const SparkleIcon = ({ size = 18 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+// Crisp SVG Icons
+const SparkleIcon = ({ size = 18, color = 'currentColor' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
     <path d="M12 2L14.4 7.6L20 10L14.4 12.4L12 18L9.6 12.4L4 10L9.6 7.6L12 2Z" />
   </svg>
 );
@@ -53,6 +53,14 @@ const CheckIcon = ({ size = 14, color = 'currentColor' }) => (
   </svg>
 );
 
+const AlertTriangleIcon = ({ size = 15, color = 'currentColor' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+    <line x1="12" y1="9" x2="12" y2="13" />
+    <line x1="12" y1="17" x2="12.01" y2="17" />
+  </svg>
+);
+
 // Helper to format simple markdown bold text
 function formatContent(text) {
   if (!text) return null;
@@ -88,6 +96,31 @@ function renderBoldSegments(str) {
   });
 }
 
+// Detect best supported MIME type cross-browser (Chrome, Firefox, Safari, Edge)
+function getSupportedMimeType() {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+    'audio/ogg',
+    'audio/wav'
+  ];
+  for (const t of candidates) {
+    if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) {
+      return t;
+    }
+  }
+  return '';
+}
+
+function formatSec(s) {
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+}
+
 export function AICopilot() {
   const { toast } = useA();
   const [open, setOpen] = useState(false);
@@ -95,12 +128,24 @@ export function AICopilot() {
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState([]);
   const [voiceReply, setVoiceReply] = useState(false);
-  const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [confirmingId, setConfirmingId] = useState(null);
 
+  // Contabo Whisper Voice AI States
+  // 'idle' | 'recording' | 'transcribing' | 'review'
+  const [audioState, setAudioState] = useState('idle');
+  const [recSeconds, setRecSeconds] = useState(0);
+  const [voiceLang, setVoiceLang] = useState('auto'); // 'auto' | 'bn' | 'en'
+  const [voiceDraft, setVoiceDraft] = useState(null); // { text, raw_text, language, duration, processing_time }
+  const [tunnelError, setTunnelError] = useState(null); // { message, code }
+  const [checkingHealth, setCheckingHealth] = useState(false);
+
   const messagesEndRef = useRef(null);
-  const recognitionRef = useRef(null);
+  const inputRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const timerRef = useRef(null);
 
   // Load chat history when opened
   useEffect(() => {
@@ -115,16 +160,20 @@ export function AICopilot() {
     }
   }, [open]);
 
-  // Auto-scroll
+  // Auto-scroll on new messages
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
 
-  // Clean up speech recognition & synthesis
+  // Clean up recording tracks & speech synthesis on unmount
   useEffect(() => {
     return () => {
-      if (recognitionRef.current) {
-        try { recognitionRef.current.stop(); } catch {}
+      clearInterval(timerRef.current);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try { mediaRecorderRef.current.stop(); } catch {}
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach(t => t.stop());
       }
       if (window.speechSynthesis) {
         window.speechSynthesis.cancel();
@@ -132,52 +181,197 @@ export function AICopilot() {
     };
   }, []);
 
-  // Web Speech API - Voice Recognition (Chrome)
-  const toggleListening = () => {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      toast('Speech recognition requires Google Chrome.');
+  // Voice Language Switcher: Auto -> bn -> en -> Auto
+  const cycleVoiceLang = () => {
+    const cycle = { auto: 'bn', bn: 'en', en: 'auto' };
+    const next = cycle[voiceLang] || 'auto';
+    setVoiceLang(next);
+    const labels = { auto: 'Auto (Bengali & English)', bn: 'Bengali (বাংলা)', en: 'English' };
+    toast(`Speech language set to ${labels[next]}`);
+  };
+
+  // Start cross-browser MediaRecorder recording
+  const startRecording = async () => {
+    if (loading || audioState === 'transcribing') return;
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast('Audio recording is not supported in this browser or context.');
       return;
     }
 
-    if (isListening) {
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-      }
-      setIsListening(false);
-      return;
-    }
+    setTunnelError(null);
 
     try {
-      const recognition = new SpeechRecognition();
-      recognitionRef.current = recognition;
-      recognition.lang = 'en-US';
-      recognition.continuous = false;
-      recognition.interimResults = true;
-
-      recognition.onstart = () => setIsListening(true);
-      recognition.onresult = (event) => {
-        let transcript = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          transcript += event.results[i][0].transcript;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
         }
-        setInput(transcript);
-      };
+      });
+      mediaStreamRef.current = stream;
 
-      recognition.onerror = (event) => {
-        setIsListening(false);
-        if (event.error === 'not-allowed') {
-          toast('Microphone access denied. Please allow microphone in Chrome settings.');
-        } else if (event.error !== 'no-speech') {
-          toast(`Voice input error: ${event.error}`);
+      const mimeType = getSupportedMimeType();
+      const options = mimeType ? { mimeType } : undefined;
+      const recorder = new MediaRecorder(stream, options);
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          audioChunksRef.current.push(e.data);
         }
       };
 
-      recognition.onend = () => setIsListening(false);
-      recognition.start();
-    } catch {
-      setIsListening(false);
-      toast('Could not start speech recognition');
+      recorder.onstop = () => {
+        handleRecordingStop(recorder.mimeType || mimeType);
+      };
+
+      recorder.start(250);
+      setAudioState('recording');
+      setRecSeconds(0);
+
+      clearInterval(timerRef.current);
+      timerRef.current = setInterval(() => {
+        setRecSeconds(s => {
+          if (s >= 59) {
+            stopRecording();
+            return 60;
+          }
+          return s + 1;
+        });
+      }, 1000);
+
+    } catch (err) {
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        toast('Microphone access denied. Please allow microphone permissions in your browser.');
+      } else {
+        toast(`Microphone error: ${err.message || 'Could not start recording'}`);
+      }
+      setAudioState('idle');
+    }
+  };
+
+  // Stop recording normally and process audio
+  const stopRecording = () => {
+    clearInterval(timerRef.current);
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+  };
+
+  // Cancel recording without transcribing
+  const cancelRecording = () => {
+    clearInterval(timerRef.current);
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.ondataavailable = null;
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach(t => t.stop());
+      mediaStreamRef.current = null;
+    }
+    audioChunksRef.current = [];
+    setAudioState('idle');
+    setRecSeconds(0);
+  };
+
+  // Handle recorded audio blob after MediaRecorder stops
+  const handleRecordingStop = async (mimeType) => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach(t => t.stop());
+      mediaStreamRef.current = null;
+    }
+
+    const chunks = audioChunksRef.current;
+    audioChunksRef.current = [];
+
+    if (!chunks || chunks.length === 0) {
+      setAudioState('idle');
+      return;
+    }
+
+    const audioBlob = new Blob(chunks, { type: mimeType || 'audio/webm' });
+
+    if (audioBlob.size < 200) {
+      toast('Recording was too short. Please try speaking again.');
+      setAudioState('idle');
+      return;
+    }
+
+    setAudioState('transcribing');
+
+    try {
+      const langParam = voiceLang !== 'auto' ? `?language=${voiceLang}` : '';
+      const res = await api(`/copilot/voice-transcribe${langParam}`, {
+        method: 'POST',
+        body: audioBlob
+      });
+
+      const recognizedText = (res.text || '').trim();
+      if (!recognizedText) {
+        toast('No clear speech detected. Please speak closer to your microphone.');
+        setAudioState('idle');
+        return;
+      }
+
+      // Populate into editable review box and input
+      setInput(recognizedText);
+      setVoiceDraft({
+        text: recognizedText,
+        raw_text: res.raw_text,
+        language: res.language,
+        duration: res.duration,
+        processing_time: res.processing_time
+      });
+      setAudioState('review');
+      setTunnelError(null);
+
+      // Focus input so Super Admin can immediately review/edit
+      setTimeout(() => {
+        inputRef.current?.focus();
+      }, 80);
+
+    } catch (err) {
+      if (err.code === 'SPEECH_TUNNEL_DISCONNECTED' || err.status === 503) {
+        setTunnelError({
+          code: 'SPEECH_TUNNEL_DISCONNECTED',
+          message: err.message || 'Voice AI server unreachable at port 18000.'
+        });
+      } else {
+        toast(err.message || 'Voice transcription failed.');
+      }
+      setAudioState('idle');
+    }
+  };
+
+  // Discard current voice draft
+  const discardDraft = () => {
+    setVoiceDraft(null);
+    setAudioState('idle');
+    setInput('');
+  };
+
+  // Ping Whisper server health via backend
+  const checkVoiceHealth = async () => {
+    setCheckingHealth(true);
+    try {
+      const res = await api('/copilot/voice-health');
+      if (res.ok) {
+        setTunnelError(null);
+        toast('Connected to Contabo Whisper AI Voice Server successfully!');
+      } else {
+        toast('Whisper server returned unhealthy status.');
+      }
+    } catch (err) {
+      toast(err.message || 'Speech server is still unreachable. Make sure start_tunnel.ps1 is running.');
+    } finally {
+      setCheckingHealth(false);
     }
   };
 
@@ -216,7 +410,11 @@ export function AICopilot() {
     const text = (textToSend || input).trim();
     if (!text || loading) return;
 
+    // Reset voice draft and clear input
+    setVoiceDraft(null);
+    setAudioState('idle');
     setInput('');
+
     const userMsg = { role: 'user', content: text, createdAt: new Date() };
     setMessages(prev => [...prev, userMsg]);
     setLoading(true);
@@ -316,6 +514,7 @@ export function AICopilot() {
   // Reset conversation
   const handleNewChat = async () => {
     stopSpeaking();
+    discardDraft();
     try {
       await api('/copilot/new', { method: 'POST' });
       setMessages([]);
@@ -359,7 +558,7 @@ export function AICopilot() {
           }}
           title="Open AI Copilot"
         >
-          <SparkleIcon size={18} />
+          <SparkleIcon size={18} color="#fff" />
           <span>AI Copilot</span>
           <span
             style={{
@@ -380,8 +579,8 @@ export function AICopilot() {
             position: 'fixed',
             bottom: 24,
             right: 24,
-            width: 'min(420px, calc(100vw - 28px))',
-            height: 'min(610px, calc(100vh - 44px))',
+            width: 'min(440px, calc(100vw - 28px))',
+            height: 'min(620px, calc(100vh - 44px))',
             background: 'var(--c)',
             borderRadius: 22,
             boxShadow: '0 24px 60px -12px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.07)',
@@ -418,7 +617,7 @@ export function AICopilot() {
                   boxShadow: '0 4px 12px rgba(67, 24, 255, 0.35)'
                 }}
               >
-                <SparkleIcon size={18} />
+                <SparkleIcon size={18} color="#fff" />
               </div>
               <div>
                 <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--t)', letterSpacing: '-0.2px' }}>
@@ -493,6 +692,7 @@ export function AICopilot() {
                 type="button"
                 onClick={() => {
                   stopSpeaking();
+                  cancelRecording();
                   setOpen(false);
                 }}
                 style={{
@@ -546,6 +746,75 @@ export function AICopilot() {
             </div>
           )}
 
+          {/* SSH Tunnel Disconnection Warning Banner */}
+          {tunnelError && (
+            <div
+              style={{
+                margin: '10px 14px 0',
+                padding: '12px 14px',
+                background: 'rgba(238, 93, 80, 0.08)',
+                border: '1px solid rgba(238, 93, 80, 0.35)',
+                borderRadius: 14,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#EE5D50', fontWeight: 700, fontSize: 12.5 }}>
+                  <AlertTriangleIcon size={16} color="#EE5D50" />
+                  <span>Voice AI Server Unreachable (Port 18000)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTunnelError(null)}
+                  style={{ border: 0, background: 'transparent', color: 'var(--m)', cursor: 'pointer', padding: 2 }}
+                  title="Dismiss warning"
+                >
+                  <CloseIcon size={13} />
+                </button>
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--m)', lineHeight: 1.4 }}>
+                The SSH tunnel to your Contabo Whisper service is inactive. Run this command in PowerShell to connect:
+              </div>
+              <div
+                style={{
+                  fontFamily: 'monospace',
+                  fontSize: 11,
+                  background: 'var(--bg)',
+                  border: '1px solid var(--l)',
+                  borderRadius: 8,
+                  padding: '6px 10px',
+                  color: 'var(--t)',
+                  userSelect: 'all',
+                  wordBreak: 'break-all'
+                }}
+              >
+                powershell speech-server\start_tunnel.ps1 -VpsHost &lt;YOUR_VPS_IP&gt;
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
+                <span style={{ fontSize: 11, color: 'var(--m)' }}>You can continue typing normally.</span>
+                <button
+                  type="button"
+                  onClick={checkVoiceHealth}
+                  disabled={checkingHealth}
+                  style={{
+                    border: '1px solid #EE5D50',
+                    background: 'transparent',
+                    color: '#EE5D50',
+                    borderRadius: 8,
+                    padding: '3px 8px',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  {checkingHealth ? 'Checking...' : 'Check Again'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Messages Feed */}
           <div
             style={{
@@ -578,13 +847,13 @@ export function AICopilot() {
                     margin: '0 auto 12px'
                   }}
                 >
-                  <SparkleIcon size={24} />
+                  <SparkleIcon size={24} color="#4318FF" />
                 </div>
                 <div style={{ fontWeight: 700, fontSize: 15, color: 'var(--t)', marginBottom: 4 }}>
                   How can I help you today?
                 </div>
                 <p style={{ fontSize: 12, color: 'var(--m)', margin: '0 0 16px', lineHeight: 1.4 }}>
-                  Ask about verified payments, draft clients, or check dashboard metrics.
+                  Dictate or ask about payments, draft new clients, or check metrics.
                 </p>
 
                 {/* Quick Suggestion Chips */}
@@ -874,37 +1143,170 @@ export function AICopilot() {
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Listening State Banner */}
-          {isListening && (
+          {/* Active Recording State Banner */}
+          {audioState === 'recording' && (
             <div
               style={{
                 background: 'rgba(238, 93, 80, 0.12)',
                 color: '#EE5D50',
-                padding: '7px 16px',
+                padding: '8px 16px',
                 fontSize: 12,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                fontWeight: 600
+                fontWeight: 600,
+                borderTop: '1px solid rgba(238, 93, 80, 0.25)'
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#EE5D50' }} />
-                <span>Listening... Speak now</span>
+                <span
+                  style={{
+                    width: 9,
+                    height: 9,
+                    borderRadius: '50%',
+                    background: '#EE5D50',
+                    boxShadow: '0 0 8px #EE5D50'
+                  }}
+                />
+                <span>Recording audio... {formatSec(recSeconds)} / 01:00</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2, marginLeft: 4 }}>
+                  {[8, 14, 10, 16, 12, 6].map((h, i) => (
+                    <span
+                      key={i}
+                      style={{
+                        width: 3,
+                        height: h,
+                        background: '#EE5D50',
+                        borderRadius: 2
+                      }}
+                    />
+                  ))}
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={toggleListening}
-                style={{
-                  border: 0,
-                  background: 'transparent',
-                  color: '#EE5D50',
-                  fontWeight: 700,
-                  cursor: 'pointer'
-                }}
-              >
-                Done
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={cancelRecording}
+                  style={{
+                    border: 0,
+                    background: 'transparent',
+                    color: 'var(--m)',
+                    cursor: 'pointer',
+                    fontSize: 11.5,
+                    fontWeight: 600
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={stopRecording}
+                  style={{
+                    border: 0,
+                    background: '#EE5D50',
+                    color: '#fff',
+                    borderRadius: 8,
+                    padding: '4px 10px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    fontSize: 11.5,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4
+                  }}
+                >
+                  <CheckIcon size={12} color="#fff" />
+                  <span>Done</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Transcribing Banner */}
+          {audioState === 'transcribing' && (
+            <div
+              style={{
+                background: 'rgba(67, 24, 255, 0.1)',
+                color: 'var(--p)',
+                padding: '8px 16px',
+                fontSize: 12,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontWeight: 600,
+                borderTop: '1px solid rgba(67, 24, 255, 0.2)'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span className="dots" style={{ display: 'inline-flex' }}>
+                  <i style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--p)' }} />
+                </span>
+                <span>Transcribing via Contabo Whisper...</span>
+              </div>
+              <span style={{ fontSize: 11, color: 'var(--m)' }}>Processing audio</span>
+            </div>
+          )}
+
+          {/* Editable Review Draft Ribbon (Requirements 11 & 12) */}
+          {voiceDraft && (
+            <div
+              style={{
+                padding: '9px 16px',
+                background: 'linear-gradient(135deg, rgba(67, 24, 255, 0.08) 0%, rgba(106, 210, 255, 0.08) 100%)',
+                borderTop: '1px solid rgba(67, 24, 255, 0.2)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <SparkleIcon size={14} color="#4318FF" />
+                  <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--p)' }}>Whisper AI Transcript</span>
+                  {voiceDraft.language && (
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: '1px 6px',
+                        borderRadius: 6,
+                        background: 'var(--c)',
+                        border: '1px solid var(--l)',
+                        color: 'var(--t)'
+                      }}
+                    >
+                      {voiceDraft.language === 'bn' ? 'বাংলা (Bengali)' : voiceDraft.language === 'en' ? 'English' : voiceDraft.language.toUpperCase()}
+                    </span>
+                  )}
+                  {typeof voiceDraft.processing_time === 'number' && (
+                    <span style={{ fontSize: 10.5, color: 'var(--m)' }}>
+                      ({voiceDraft.processing_time}s)
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={discardDraft}
+                  style={{
+                    border: 0,
+                    background: 'transparent',
+                    color: 'var(--m)',
+                    cursor: 'pointer',
+                    fontSize: 11,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    padding: 0
+                  }}
+                  title="Discard voice draft"
+                >
+                  <CloseIcon size={12} />
+                  <span>Discard</span>
+                </button>
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--m)' }}>
+                Inspect or edit in the input box below before sending to AI Copilot:
+              </div>
             </div>
           )}
 
@@ -913,7 +1315,7 @@ export function AICopilot() {
             onSubmit={handleSend}
             style={{
               padding: '12px 16px',
-              borderTop: '1px solid var(--l)',
+              borderTop: voiceDraft || audioState !== 'idle' ? 'none' : '1px solid var(--l)',
               background: 'var(--c)'
             }}
           >
@@ -925,15 +1327,40 @@ export function AICopilot() {
                 background: 'var(--bg)',
                 border: '1px solid var(--l)',
                 borderRadius: 16,
-                padding: '4px 6px 4px 14px'
+                padding: '4px 6px 4px 10px'
               }}
             >
+              {/* Language Selector Pill */}
+              <button
+                type="button"
+                onClick={cycleVoiceLang}
+                style={{
+                  border: '1px solid var(--l)',
+                  background: 'var(--c)',
+                  borderRadius: 8,
+                  padding: '4px 7px',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: 'var(--m)',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  whiteSpace: 'nowrap'
+                }}
+                title="Click to switch voice language (Auto / Bengali / English)"
+              >
+                <span>{voiceLang === 'auto' ? '🌐 Auto' : voiceLang === 'bn' ? '🇧🇩 BN' : '🇺🇸 EN'}</span>
+              </button>
+
+              {/* Editable Input Field */}
               <input
+                ref={inputRef}
                 type="text"
-                placeholder="Ask Copilot or dictate..."
+                placeholder={audioState === 'recording' ? 'Listening...' : 'Ask Copilot or dictate...'}
                 value={input}
                 onChange={e => setInput(e.target.value)}
-                disabled={loading}
+                disabled={loading || audioState === 'recording' || audioState === 'transcribing'}
                 style={{
                   flex: 1,
                   background: 'transparent',
@@ -945,23 +1372,28 @@ export function AICopilot() {
                 }}
               />
 
-              {/* Microphone Push-to-Talk Button */}
+              {/* Microphone Button (Record / Stop) */}
               <button
                 type="button"
-                onClick={toggleListening}
+                onClick={audioState === 'recording' ? stopRecording : startRecording}
+                disabled={loading || audioState === 'transcribing'}
                 style={{
                   width: 32,
                   height: 32,
                   borderRadius: 10,
                   border: 0,
-                  background: isListening ? '#EE5D50' : 'transparent',
-                  color: isListening ? '#fff' : 'var(--m)',
-                  cursor: 'pointer',
+                  background: audioState === 'recording' ? '#EE5D50' : 'transparent',
+                  color: audioState === 'recording' ? '#fff' : 'var(--m)',
+                  cursor: loading || audioState === 'transcribing' ? 'default' : 'pointer',
                   display: 'grid',
                   placeItems: 'center',
                   transition: 'background 0.15s ease'
                 }}
-                title={isListening ? 'Stop recording' : 'Dictate using microphone'}
+                title={
+                  audioState === 'recording'
+                    ? 'Stop and transcribe recording'
+                    : 'Dictate using Contabo Whisper Voice AI'
+                }
               >
                 <MicIcon size={16} />
               </button>
@@ -969,7 +1401,7 @@ export function AICopilot() {
               {/* Send Button */}
               <button
                 type="submit"
-                disabled={!input.trim() || loading}
+                disabled={!input.trim() || loading || audioState === 'recording' || audioState === 'transcribing'}
                 style={{
                   width: 34,
                   height: 34,

@@ -19,15 +19,21 @@ param (
     [string]$VpsHost,
 
     [Parameter(Mandatory=$false)]
+    [int]$LocalPort = 18000,
+
+    [Parameter(Mandatory=$false)]
+    [int]$RemotePort = 8000,
+
+    [Parameter(Mandatory=$false)]
     [string]$SshKey = ""
 )
 
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "  Opening Secure SSH Tunnel to LeadFlow Speech Server...   " -ForegroundColor Cyan
-Write-Host "  Local: http://localhost:8000 -> VPS: 127.0.0.1:8000     " -ForegroundColor Cyan
+Write-Host "  Local: http://127.0.0.1:$LocalPort -> VPS: 127.0.0.1:$RemotePort " -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
-$sshArgs = @("-N", "-L", "8000:127.0.0.1:8000")
+$sshArgs = @("-N", "-L", "${LocalPort}:127.0.0.1:${RemotePort}")
 
 if ($SshKey -and (Test-Path $SshKey)) {
     $sshArgs += @("-i", $SshKey)

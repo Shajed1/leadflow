@@ -13,6 +13,7 @@ process.env.MONGOMS_DOWNLOAD_DIR = path.resolve(
 );
 
 const { app } = await import('../src/app.js');
+const { cfg } = await import('../src/config.js');
 const { User, Lead, Payment, CopilotPendingAction, CopilotConversation } = await import('../src/models.js');
 const { hash } = await import('../src/auth.js');
 
@@ -233,4 +234,81 @@ test('copilot status endpoint reports OpenRouter provider and Mistral model', as
   assert.equal(res.status, 200);
   assert.equal(res.body.provider, 'openrouter');
   assert.equal(res.body.model, 'mistralai/ministral-3b-2512');
+  assert.equal(res.body.voiceServerConfigured, true);
+});
+
+test('voice-transcribe rejects empty or too-short audio', async () => {
+  const { a, t } = await login('super1');
+  const resEmpty = await a
+    .post('/api/v1/copilot/voice-transcribe')
+    .set('X-CSRF-Token', t)
+    .set('Content-Type', 'audio/webm')
+    .send(Buffer.alloc(0));
+  assert.equal(resEmpty.status, 400);
+
+  const resShort = await a
+    .post('/api/v1/copilot/voice-transcribe')
+    .set('X-CSRF-Token', t)
+    .set('Content-Type', 'audio/webm')
+    .send(Buffer.from('short audio'));
+  assert.equal(resShort.status, 400);
+});
+
+test('voice-transcribe returns 503 SPEECH_TUNNEL_DISCONNECTED when SSH tunnel is not running', async () => {
+  const { a, t } = await login('super1');
+  const origUrl = cfg.SPEECH_SERVER_URL;
+  try {
+    cfg.SPEECH_SERVER_URL = 'http://127.0.0.1:18099';
+    const dummyAudio = Buffer.alloc(500, 1);
+    const res = await a
+      .post('/api/v1/copilot/voice-transcribe')
+      .set('X-CSRF-Token', t)
+      .set('Content-Type', 'audio/webm')
+      .send(dummyAudio);
+
+    assert.equal(res.status, 503);
+    assert.equal(res.body.code, 'SPEECH_TUNNEL_DISCONNECTED');
+    assert.match(res.body.error, /start_tunnel\.ps1/i);
+  } finally {
+    cfg.SPEECH_SERVER_URL = origUrl;
+  }
+});
+
+test('voice-transcribe forwards audio and returns transcribed text on success', async () => {
+  const { a, t } = await login('super1');
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, opts) => {
+      if (typeof url === 'string' && url.includes('/transcribe')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            text: 'FROZEX পেমেন্ট স্ট্যাটাস দেখাও',
+            raw_text: 'FROZEX পেমেন্ট স্ট্যাটাস দেখাও',
+            language: 'bn',
+            duration: 3.4,
+            processing_time: 1.15
+          })
+        };
+      }
+      return origFetch(url, opts);
+    };
+
+    const dummyAudio = Buffer.alloc(1024, 0x55);
+    const res = await a
+      .post('/api/v1/copilot/voice-transcribe?language=bn')
+      .set('X-CSRF-Token', t)
+      .set('Content-Type', 'audio/webm')
+      .send(dummyAudio);
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.success, true);
+    assert.equal(res.body.text, 'FROZEX পেমেন্ট স্ট্যাটাস দেখাও');
+    assert.equal(res.body.language, 'bn');
+    assert.equal(res.body.duration, 3.4);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

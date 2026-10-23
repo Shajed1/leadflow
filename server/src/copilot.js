@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { z } from 'zod';
 import { CopilotConversation, CopilotPendingAction, Lead } from './models.js';
 import { auth, superAdminOnly } from './auth.js';
@@ -6,6 +6,7 @@ import { v, rl, audit } from './security.js';
 import { cfg } from './config.js';
 import { executeTool } from './services/copilotTools.js';
 import { generateAIResponse } from './services/aiProvider.js';
+import { transcribeAudio, checkSpeechServerHealth } from './services/speechService.js';
 
 const r = Router();
 
@@ -31,6 +32,8 @@ r.get('/status', (q, s) => {
     geminiConfigured: Boolean(cfg.GEMINI_API_KEY),
     n8nConfigured: Boolean(cfg.N8N_WEBHOOK_URL),
     speechRecognitionSupported: true,
+    voiceServerConfigured: Boolean(cfg.SPEECH_SERVER_URL),
+    voiceServerUrl: cfg.SPEECH_SERVER_URL || 'http://127.0.0.1:18000',
     user: {
       name: q.user.name,
       username: q.user.username,
@@ -38,6 +41,75 @@ r.get('/status', (q, s) => {
     }
   });
 });
+
+// GET /api/v1/copilot/voice-health - Ping the Whisper Speech Server via SSH tunnel
+r.get('/voice-health', async (q, s) => {
+  const health = await checkSpeechServerHealth();
+  if (!health.ok) {
+    return s.status(health.isConnRefused ? 503 : 502).json({
+      ok: false,
+      code: health.isConnRefused ? 'SPEECH_TUNNEL_DISCONNECTED' : 'SPEECH_SERVER_ERROR',
+      error: health.error
+    });
+  }
+  s.json({ ok: true, data: health.data });
+});
+
+// POST /api/v1/copilot/voice-transcribe - Transcribe audio recorded by Super Admin via Contabo Whisper
+r.post(
+  '/voice-transcribe',
+  rl(20),
+  express.raw({ limit: '15mb', type: () => true }),
+  async (q, s) => {
+    try {
+      if (!q.body || !Buffer.isBuffer(q.body) || q.body.length === 0) {
+        return s.status(400).json({ error: 'No audio data received. Please try speaking again.' });
+      }
+
+      if (q.body.length < 100) {
+        return s.status(400).json({ error: 'Audio recording too short. Please try speaking again.' });
+      }
+
+      const rawContentType = q.get('content-type') || 'audio/webm';
+      const mimeType = rawContentType.split(';')[0].trim();
+      const language = q.query.language && ['bn', 'en', 'auto'].includes(q.query.language)
+        ? q.query.language
+        : undefined;
+
+      const result = await transcribeAudio(q.body, {
+        mimeType,
+        language
+      });
+
+      await audit(q, 'copilot_voice_transcribe', null, {
+        audioBytes: q.body.length,
+        language: result.language || language || 'auto',
+        duration: result.duration
+      });
+
+      return s.json({
+        success: true,
+        text: result.text || '',
+        raw_text: result.raw_text || result.text || '',
+        language: result.language,
+        duration: result.duration,
+        processing_time: result.processing_time
+      });
+    } catch (err) {
+      if (err.code === 'SPEECH_TUNNEL_DISCONNECTED' || err.status === 503) {
+        return s.status(503).json({
+          error: err.message,
+          code: 'SPEECH_TUNNEL_DISCONNECTED'
+        });
+      }
+
+      const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 500;
+      return s.status(status).json({
+        error: err.message || 'Speech transcription failed'
+      });
+    }
+  }
+);
 
 // GET /api/v1/copilot/history - Get active conversation history
 r.get('/history', async (q, s) => {
