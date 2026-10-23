@@ -21,9 +21,13 @@ const out = (l) => {
 
 // GET /api/v1/copilot/status - Check Copilot backend readiness
 r.get('/status', (q, s) => {
+  const isReal = Boolean(cfg.OPENROUTER_API_KEY);
   s.json({
     ok: true,
-    provider: cfg.GEMINI_API_KEY ? 'gemini' : cfg.OPENROUTER_API_KEY ? 'openrouter' : 'mock',
+    provider: cfg.AI_PROVIDER || (isReal ? 'openrouter' : 'mock'),
+    model: cfg.OPENROUTER_MODEL || 'mistralai/ministral-3b-2512',
+    isConfigured: isReal,
+    mode: isReal ? 'REAL' : 'MOCK',
     geminiConfigured: Boolean(cfg.GEMINI_API_KEY),
     n8nConfigured: Boolean(cfg.N8N_WEBHOOK_URL),
     speechRecognitionSupported: true,
@@ -125,11 +129,12 @@ r.post(
         // Add tool execution record to conversation
         currentMessages.push({
           role: 'assistant',
-          content: '',
+          content: aiResponse.content || '',
           toolCalls: [toolCall]
         });
         currentMessages.push({
           role: 'tool',
+          toolCallId: toolCall.id,
           name: toolCall.name,
           content: JSON.stringify(toolResult)
         });

@@ -215,3 +215,22 @@ test('revoking super admin privilege immediately revokes copilot access', async 
   // Restore super1
   await User.updateOne({ _id: superAdmin.id }, { $set: { role: 'superadmin', isSuperAdmin: true } });
 });
+
+test('asking "I want to add a client" asks for company and contact details', async () => {
+  const { a, t } = await login('super1');
+  const res = await a.post('/api/v1/copilot/chat').set('X-CSRF-Token', t).send({
+    message: 'I want to add a client'
+  });
+
+  assert.equal(res.status, 200);
+  assert.ok(res.body.content.length > 0);
+  assert.match(res.body.content, /company name|contact person|budget/i);
+});
+
+test('copilot status endpoint reports OpenRouter provider and Mistral model', async () => {
+  const { a } = await login('super1');
+  const res = await a.get('/api/v1/copilot/status');
+  assert.equal(res.status, 200);
+  assert.equal(res.body.provider, 'openrouter');
+  assert.equal(res.body.model, 'mistralai/ministral-3b-2512');
+});
