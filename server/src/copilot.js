@@ -6,7 +6,7 @@ import { v, rl, audit } from './security.js';
 import { cfg } from './config.js';
 import { executeTool } from './services/copilotTools.js';
 import { generateAIResponse } from './services/aiProvider.js';
-import { transcribeAudio, checkSpeechServerHealth } from './services/speechService.js';
+import { transcribeAudio, checkSpeechServerHealth, getSpeechDiagnostics } from './services/speechService.js';
 
 const r = Router();
 
@@ -34,6 +34,7 @@ r.get('/status', (q, s) => {
     speechRecognitionSupported: true,
     voiceServerConfigured: Boolean(cfg.SPEECH_SERVER_URL),
     voiceServerUrl: cfg.SPEECH_SERVER_URL || 'http://127.0.0.1:18000',
+    voiceApiKeyConfigured: Boolean(cfg.SPEECH_API_KEY && cfg.SPEECH_API_KEY.trim()),
     user: {
       name: q.user.name,
       username: q.user.username,
@@ -45,14 +46,17 @@ r.get('/status', (q, s) => {
 // GET /api/v1/copilot/voice-health - Ping the Whisper Speech Server via SSH tunnel
 r.get('/voice-health', async (q, s) => {
   const health = await checkSpeechServerHealth();
+  const diagnostics = getSpeechDiagnostics();
+
   if (!health.ok) {
     return s.status(health.isConnRefused ? 503 : 502).json({
       ok: false,
       code: health.isConnRefused ? 'SPEECH_TUNNEL_DISCONNECTED' : 'SPEECH_SERVER_ERROR',
-      error: health.error
+      error: health.error,
+      diagnostics
     });
   }
-  s.json({ ok: true, data: health.data });
+  s.json({ ok: true, diagnostics, data: health.data });
 });
 
 // POST /api/v1/copilot/voice-transcribe - Transcribe audio recorded by Super Admin via Contabo Whisper
@@ -103,9 +107,17 @@ r.post(
         });
       }
 
+      if (err.code === 'SPEECH_AUTH_FAILED' || err.status === 502) {
+        return s.status(502).json({
+          error: err.message,
+          code: 'SPEECH_AUTH_FAILED'
+        });
+      }
+
       const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 500;
       return s.status(status).json({
-        error: err.message || 'Speech transcription failed'
+        error: err.message || 'Speech transcription failed',
+        code: err.code || `SPEECH_HTTP_${status}`
       });
     }
   }

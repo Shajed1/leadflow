@@ -235,6 +235,45 @@ test('copilot status endpoint reports OpenRouter provider and Mistral model', as
   assert.equal(res.body.provider, 'openrouter');
   assert.equal(res.body.model, 'mistralai/ministral-3b-2512');
   assert.equal(res.body.voiceServerConfigured, true);
+  assert.equal(res.body.voiceApiKeyConfigured, true);
+});
+
+test('status and voice-health endpoints report safe diagnostics without leaking secret keys', async () => {
+  const { a } = await login('super1');
+  const resStatus = await a.get('/api/v1/copilot/status');
+  assert.equal(resStatus.status, 200);
+  assert.equal(typeof resStatus.body.voiceApiKeyConfigured, 'boolean');
+  assert.equal(resStatus.body.voiceApiKeyConfigured, true);
+  // Ensure the raw secret key string is NEVER present in the response
+  if (cfg.SPEECH_API_KEY) {
+    const statusStr = JSON.stringify(resStatus.body);
+    assert.equal(statusStr.includes(cfg.SPEECH_API_KEY), false);
+  }
+
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, opts) => {
+      if (typeof url === 'string' && url.includes('/health')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'healthy', version: '1.0.0' })
+        };
+      }
+      return origFetch(url, opts);
+    };
+
+    const resHealth = await a.get('/api/v1/copilot/voice-health');
+    assert.equal(resHealth.status, 200);
+    assert.equal(resHealth.body.ok, true);
+    assert.equal(resHealth.body.diagnostics.apiKeyConfigured, true);
+    if (cfg.SPEECH_API_KEY) {
+      const healthStr = JSON.stringify(resHealth.body);
+      assert.equal(healthStr.includes(cfg.SPEECH_API_KEY), false);
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test('voice-transcribe rejects empty or too-short audio', async () => {
@@ -274,12 +313,14 @@ test('voice-transcribe returns 503 SPEECH_TUNNEL_DISCONNECTED when SSH tunnel is
   }
 });
 
-test('voice-transcribe forwards audio and returns transcribed text on success', async () => {
+test('voice-transcribe passes X-API-Key and succeeds when Whisper returns 200', async () => {
   const { a, t } = await login('super1');
   const origFetch = globalThis.fetch;
+  let receivedApiKey = null;
   try {
     globalThis.fetch = async (url, opts) => {
       if (typeof url === 'string' && url.includes('/transcribe')) {
+        receivedApiKey = opts.headers?.['X-API-Key'];
         return {
           ok: true,
           status: 200,
@@ -308,6 +349,73 @@ test('voice-transcribe forwards audio and returns transcribed text on success', 
     assert.equal(res.body.text, 'FROZEX পেমেন্ট স্ট্যাটাস দেখাও');
     assert.equal(res.body.language, 'bn');
     assert.equal(res.body.duration, 3.4);
+    assert.ok(receivedApiKey, 'X-API-Key must be included in request headers');
+    if (cfg.SPEECH_API_KEY) {
+      assert.equal(receivedApiKey, cfg.SPEECH_API_KEY.trim());
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('voice-transcribe handles upstream 401 and returns 502 SPEECH_AUTH_FAILED', async () => {
+  const { a, t } = await login('super1');
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, opts) => {
+      if (typeof url === 'string' && url.includes('/transcribe')) {
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({
+            detail: 'Missing or invalid X-API-Key header'
+          })
+        };
+      }
+      return origFetch(url, opts);
+    };
+
+    const dummyAudio = Buffer.alloc(1024, 0x55);
+    const res = await a
+      .post('/api/v1/copilot/voice-transcribe')
+      .set('X-CSRF-Token', t)
+      .set('Content-Type', 'audio/webm')
+      .send(dummyAudio);
+
+    assert.equal(res.status, 502);
+    assert.equal(res.body.code, 'SPEECH_AUTH_FAILED');
+    assert.match(res.body.error, /authentication failed/i);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('voice-transcribe propagates upstream 400 when Whisper rejects invalid audio', async () => {
+  const { a, t } = await login('super1');
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, opts) => {
+      if (typeof url === 'string' && url.includes('/transcribe')) {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({
+            error: 'Unsupported audio format. Expected WebM, WAV, MP3, or OGG.'
+          })
+        };
+      }
+      return origFetch(url, opts);
+    };
+
+    const dummyAudio = Buffer.alloc(512, 0xaa);
+    const res = await a
+      .post('/api/v1/copilot/voice-transcribe')
+      .set('X-CSRF-Token', t)
+      .set('Content-Type', 'audio/webm')
+      .send(dummyAudio);
+
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /unsupported audio format/i);
   } finally {
     globalThis.fetch = origFetch;
   }

@@ -8,6 +8,18 @@ import { cfg } from '../config.js';
 const DEFAULT_HOTWORDS = 'FROZEX, LeadFlow, CRM, client, lead, invoice, payment, pass, fail, status, follow-up, পেমেন্ট, ইনভয়েস, ক্লায়েন্ট, লিড';
 
 /**
+ * Return safe runtime configuration diagnostics without exposing secret values.
+ */
+export function getSpeechDiagnostics() {
+  const hasKey = Boolean(cfg.SPEECH_API_KEY && cfg.SPEECH_API_KEY.trim());
+  return {
+    speechServerUrl: cfg.SPEECH_SERVER_URL || 'http://127.0.0.1:18000',
+    apiKeyConfigured: hasKey,
+    authMode: hasKey ? 'API_KEY' : 'UNAUTHENTICATED'
+  };
+}
+
+/**
  * Check health of the speech server over the SSH tunnel
  */
 export async function checkSpeechServerHealth() {
@@ -15,8 +27,13 @@ export async function checkSpeechServerHealth() {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 8000);
 
+  const headers = {};
+  if (cfg.SPEECH_API_KEY && cfg.SPEECH_API_KEY.trim()) {
+    headers['X-API-Key'] = cfg.SPEECH_API_KEY.trim();
+  }
+
   try {
-    const res = await fetch(url, { signal: ac.signal });
+    const res = await fetch(url, { headers, signal: ac.signal });
     clearTimeout(timer);
     if (!res.ok) {
       return { ok: false, status: res.status, error: `Speech server returned HTTP ${res.status}` };
@@ -81,8 +98,8 @@ export async function transcribeAudio(audioBuffer, options = {}) {
   formData.append('hotwords', options.hotwords || DEFAULT_HOTWORDS);
 
   const headers = {};
-  if (cfg.SPEECH_API_KEY) {
-    headers['X-API-Key'] = cfg.SPEECH_API_KEY;
+  if (cfg.SPEECH_API_KEY && cfg.SPEECH_API_KEY.trim()) {
+    headers['X-API-Key'] = cfg.SPEECH_API_KEY.trim();
   }
 
   const ac = new AbortController();
@@ -100,8 +117,13 @@ export async function transcribeAudio(audioBuffer, options = {}) {
     clearTimeout(timer);
 
     if (res.status === 401) {
-      const err = new Error('Speech server authentication failed. Verify SPEECH_API_KEY in server environment.');
+      const hasKey = Boolean(cfg.SPEECH_API_KEY && cfg.SPEECH_API_KEY.trim());
+      const errMsg = hasKey
+        ? 'Speech server authentication failed. The configured SPEECH_API_KEY was rejected by Whisper.'
+        : 'Speech server authentication failed. SPEECH_API_KEY is missing from server environment.';
+      const err = new Error(errMsg);
       err.status = 502;
+      err.code = 'SPEECH_AUTH_FAILED';
       throw err;
     }
 
@@ -116,6 +138,7 @@ export async function transcribeAudio(audioBuffer, options = {}) {
       const errMsg = errBody.error || errBody.detail || `Speech server error (HTTP ${res.status})`;
       const err = new Error(errMsg);
       err.status = res.status >= 500 ? 502 : res.status;
+      err.code = errBody.code || `SPEECH_HTTP_${res.status}`;
       throw err;
     }
 

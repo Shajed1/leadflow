@@ -343,6 +343,8 @@ export function AICopilot() {
           code: 'SPEECH_TUNNEL_DISCONNECTED',
           message: err.message || 'Voice AI server unreachable at port 18000.'
         });
+      } else if (err.code === 'SPEECH_AUTH_FAILED' || err.status === 502) {
+        toast(err.message || 'Speech server authentication failed. Verify SPEECH_API_KEY.');
       } else {
         toast(err.message || 'Voice transcription failed.');
       }
@@ -364,7 +366,11 @@ export function AICopilot() {
       const res = await api('/copilot/voice-health');
       if (res.ok) {
         setTunnelError(null);
-        toast('Connected to Contabo Whisper AI Voice Server successfully!');
+        if (res.diagnostics && !res.diagnostics.apiKeyConfigured) {
+          toast('Whisper reachable, but SPEECH_API_KEY is not configured in backend.');
+        } else {
+          toast('Connected to Contabo Whisper AI Voice Server successfully!');
+        }
       } else {
         toast('Whisper server returned unhealthy status.');
       }
