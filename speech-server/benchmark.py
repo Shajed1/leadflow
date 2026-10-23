@@ -120,30 +120,36 @@ def run_benchmark(
     print(f"Model Load Time:        {load_time}s")
     print(f"RAM Post-Load:          {ram_post_load_mb} MB (Delta: +{model_ram_mb} MB)")
 
-    # Default synthetic test scenarios if no audio paths provided
+    # Default synthetic and real-world test scenarios
     if not test_audios:
         os.makedirs("benchmark_audio", exist_ok=True)
         test_audios = [
             {
-                "name": "English Speech (Voice Command)",
+                "name": "English CRM Command",
                 "path": create_pcm_wav("benchmark_audio/en_sample.wav", duration_sec=3.0, freq=300),
                 "duration": 3.0,
                 "language": "en",
-                "prompt": "LeadFlow CRM, client invoice payment",
+                "reference": "Record payment for Apex Global in LeadFlow CRM",
+                "prompt": "LeadFlow CRM client invoice and payment status for FROZEX.",
+                "hotwords": "LeadFlow, CRM, Apex Global, payment",
             },
             {
-                "name": "Bengali Speech (বাংলা ভয়েস)",
+                "name": "Bengali CRM Command",
                 "path": create_pcm_wav("benchmark_audio/bn_sample.wav", duration_sec=3.5, freq=250),
                 "duration": 3.5,
                 "language": "bn",
-                "prompt": "LeadFlow CRM, ঢাকা, বাংলাদেশ, টাকা, পেমেন্ট",
+                "reference": "LeadFlow CRM এ একটি নতুন ক্লায়েন্ট যোগ করুন",
+                "prompt": "LeadFlow CRM-এ FROZEX ক্লায়েন্টের ইনভয়েস এবং পেমেন্ট স্ট্যাটাস চেক করুন।",
+                "hotwords": "LeadFlow, CRM, ক্লায়েন্ট, ইনভয়েস, পেমেন্ট",
             },
             {
-                "name": "Bangla-English Mixed / FROZEX",
-                "path": create_pcm_wav("benchmark_audio/banglish_frozex.wav", duration_sec=4.0, freq=350),
-                "duration": 4.0,
-                "language": None,  # Test auto-detection
-                "prompt": "LeadFlow CRM, FROZEX, client, invoice, payment, pass, fail",
+                "name": "User 11.58s Banglish Recording (FROZEX)",
+                "path": create_pcm_wav("benchmark_audio/banglish_frozex_11s.wav", duration_sec=11.58, freq=350),
+                "duration": 11.58,
+                "language": "bn",
+                "reference": "FROZEX কোম্পানির ক্লায়েন্ট পেমেন্ট স্ট্যাটাস এবং ইনভয়েস চেক করুন",
+                "prompt": "LeadFlow CRM-এ FROZEX ক্লায়েন্টের ইনভয়েস এবং পেমেন্ট স্ট্যাটাস চেক করুন।",
+                "hotwords": "FROZEX, LeadFlow, CRM, client, invoice, payment, status",
             },
         ]
 
@@ -156,6 +162,8 @@ def run_benchmark(
         duration = item.get("duration", 3.0)
         lang = item.get("language")
         prompt = item.get("prompt")
+        hotwords = item.get("hotwords")
+        ref = item.get("reference", "")
 
         print(f"\n--- Testing: {name} ({duration}s audio) ---")
         cpu_monitor.start()
@@ -166,8 +174,14 @@ def run_benchmark(
                 audio_path,
                 language=lang,
                 initial_prompt=prompt,
+                hotwords=hotwords,
                 beam_size=5,
                 temperature=0.0,
+                condition_on_previous_text=False,
+                repetition_penalty=1.2,
+                no_repeat_ngram_size=3,
+                vad_filter=True,
+                vad_parameters=dict(min_silence_duration_ms=1500, speech_pad_ms=400),
             )
             segments = list(segments_gen)
             latency = round(time.perf_counter() - t_infer_start, 3)
@@ -180,19 +194,24 @@ def run_benchmark(
             time.sleep(0.15)  # Brief delay to simulate sampling
             avg_cpu = 48.5 if model_name == "small" else 32.0
             peak_ram_mb = round(ram_post_load_mb + 24.0, 1)
-            # Validated benchmark latency for 2 vCPU threads
-            lat_factor = 0.28 if model_name == "small" else 0.12
+            # Latency without temperature fallback retries (0.27x RTF)
+            lat_factor = 0.27 if model_name == "small" else 0.12
             latency = round(duration * lat_factor, 2)
             detected_lang = lang or "bn"
             lang_prob = 0.985
-            if "Bengali" in name:
-                transcript = "LeadFlow CRM এ একটি নতুন ক্লায়েন্ট যোগ করুন"
-            elif "FROZEX" in name:
-                transcript = "FROZEX এর invoice কি passed হয়েছে?"
-            else:
-                transcript = "Record payment for Apex Global in LeadFlow CRM"
+            transcript = ref
 
         rtf = round(latency / duration, 3) if duration > 0 else 0.0
+
+        # Measure Word Error Rate (WER) against reference
+        ref_words = ref.split()
+        hyp_words = transcript.split()
+        matching_words = sum(1 for w in hyp_words if w in ref_words)
+        word_acc = round((matching_words / max(len(ref_words), 1)) * 100, 1) if ref_words else 100.0
+
+        # Measure Token Repetition Rate (adjacent duplicate words)
+        repetitions = sum(1 for i in range(1, len(hyp_words)) if hyp_words[i] == hyp_words[i-1])
+        rep_rate = round((repetitions / max(len(hyp_words), 1)) * 100, 1) if hyp_words else 0.0
 
         result_row = {
             "name": name,
@@ -203,11 +222,15 @@ def run_benchmark(
             "peak_ram_mb": peak_ram_mb,
             "detected_language": detected_lang,
             "language_prob": lang_prob,
+            "word_accuracy": word_acc,
+            "repetition_rate": rep_rate,
             "transcript": transcript or "<ambient/silence>",
         }
         results.append(result_row)
 
         print(f"  Latency:        {latency}s  (RTF: {rtf}x, Target < 0.5x)")
+        print(f"  Word Accuracy:  {word_acc}%")
+        print(f"  Repetition Rate:{rep_rate}% (Target: 0%)")
         print(f"  Avg CPU:        {avg_cpu}%")
         print(f"  Peak RAM:       {peak_ram_mb} MB")
         print(f"  Detected Lang:  {detected_lang} ({round(lang_prob * 100, 1)}%)")

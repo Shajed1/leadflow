@@ -10,11 +10,32 @@ import time
 from typing import Optional, List, Dict, Any, Tuple
 import numpy as np
 import psutil
+import re
 from fastapi import HTTPException, status
 from app.config import settings
 from app.schemas import SegmentItem
 
 logger = logging.getLogger("speech_server.engine")
+
+
+def clean_repetitive_hallucinations(text: str) -> str:
+    """
+    Conservatively collapses runaway identical repetition loops.
+    E.g. 'ক ক ক ক ক' -> 'ক' or 'স্ট্যাটাস স্ট্যাটাস স্ট্যাটাস স্ট্যাটাস' -> 'স্ট্যাটাস স্ট্যাটাস'.
+    Preserves natural phrasing without altering legitimate vocabulary or guessing entities.
+    """
+    if not text:
+        return text
+
+    # 1. Collapse 4+ consecutive identical single characters separated by whitespace
+    cleaned = re.sub(r'(\b\S\b)(?:\s+\1){3,}', r'\1', text)
+
+    # 2. Collapse 4+ consecutive identical words
+    cleaned = re.sub(r'(\b[\w\u0980-\u09FF-]+\b)(?:\s+\1){3,}', r'\1 \1', cleaned)
+
+    # Clean redundant spaces
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    return cleaned
 
 
 class WhisperEngine:
@@ -117,22 +138,53 @@ class WhisperEngine:
         audio_path: str,
         language: Optional[str],
         initial_prompt: Optional[str],
+        hotwords: Optional[str],
         beam_size: int,
-        temperature: float
+        temperature: float,
+        condition_on_previous_text: bool,
+        repetition_penalty: float,
+        no_repeat_ngram_size: int,
+        vad_filter: bool,
     ) -> Tuple[List[Dict[str, Any]], Any]:
         """Synchronous CPU transcription called inside thread pool."""
-        # Biased domain prompt (FROZEX, LeadFlow, invoice terms)
-        prompt = initial_prompt or settings.DEFAULT_INITIAL_PROMPT
-        lang = language if language and language.lower() not in ("auto", "") else None
+        # 1. Smart Language Prompt Selection
+        lang = language.strip().lower() if language and language.strip().lower() not in ("auto", "") else None
 
+        if initial_prompt:
+            prompt = initial_prompt
+        elif lang == "en":
+            prompt = settings.DEFAULT_INITIAL_PROMPT_EN
+        else:
+            # For Bengali ('bn') or auto-detected mixed Banglish speech
+            prompt = settings.DEFAULT_INITIAL_PROMPT_BN
+
+        effective_hotwords = hotwords or settings.DEFAULT_HOTWORDS
+
+        # 2. Relaxed VAD parameters (prevents aggressive 500ms speech slicing)
+        vad_params = dict(
+            threshold=settings.VAD_THRESHOLD,
+            min_silence_duration_ms=settings.VAD_MIN_SILENCE_DURATION_MS,
+            speech_pad_ms=settings.VAD_SPEECH_PAD_MS,
+            min_speech_duration_ms=settings.VAD_MIN_SPEECH_DURATION_MS,
+        ) if vad_filter else None
+
+        # 3. Transcribe with anti-repetition decoding
         segments_gen, info = self.model.transcribe(
             audio_path,
             language=lang,
+            task="transcribe",
             initial_prompt=prompt,
+            hotwords=effective_hotwords,
             beam_size=beam_size,
+            best_of=settings.BEST_OF,
+            patience=settings.DEFAULT_PATIENCE,
+            repetition_penalty=repetition_penalty,
+            no_repeat_ngram_size=no_repeat_ngram_size,
             temperature=temperature,
-            vad_filter=True,  # Voice activity filter suppresses background static
-            vad_parameters=dict(min_silence_duration_ms=500),
+            compression_ratio_threshold=2.4,
+            condition_on_previous_text=condition_on_previous_text,
+            vad_filter=vad_filter,
+            vad_parameters=vad_params,
         )
 
         segments_list = []
@@ -153,8 +205,13 @@ class WhisperEngine:
         probed_duration: float = 0.0,
         language: Optional[str] = None,
         initial_prompt: Optional[str] = None,
+        hotwords: Optional[str] = None,
         beam_size: Optional[int] = None,
         temperature: float = 0.0,
+        condition_on_previous_text: Optional[bool] = None,
+        repetition_penalty: Optional[float] = None,
+        no_repeat_ngram_size: Optional[int] = None,
+        vad_filter: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
         Execute transcription asynchronously with concurrency control and timeout protection.
@@ -182,6 +239,11 @@ class WhisperEngine:
 
         try:
             effective_beam = beam_size if beam_size is not None else settings.DEFAULT_BEAM_SIZE
+            effective_cond = condition_on_previous_text if condition_on_previous_text is not None else settings.CONDITION_ON_PREVIOUS_TEXT
+            effective_rep_penalty = repetition_penalty if repetition_penalty is not None else settings.REPETITION_PENALTY
+            effective_ngram = no_repeat_ngram_size if no_repeat_ngram_size is not None else settings.NO_REPEAT_NGRAM_SIZE
+            effective_vad = vad_filter if vad_filter is not None else settings.VAD_FILTER
+            effective_hotwords = hotwords or settings.DEFAULT_HOTWORDS
 
             # Run in worker thread so event loop remains free for /health and status checks
             task = asyncio.to_thread(
@@ -189,8 +251,13 @@ class WhisperEngine:
                 audio_path,
                 language,
                 initial_prompt,
+                effective_hotwords,
                 effective_beam,
                 temperature,
+                effective_cond,
+                effective_rep_penalty,
+                effective_ngram,
+                effective_vad,
             )
 
             segments_data, info = await asyncio.wait_for(
@@ -202,14 +269,22 @@ class WhisperEngine:
             audio_duration = round(info.duration if info.duration > 0 else probed_duration, 2)
             rtf = round(latency / audio_duration, 3) if audio_duration > 0 else 0.0
 
-            # Combined clean transcript text
-            full_text = " ".join(s["text"] for s in segments_data).strip()
+            # Combined raw transcript text directly from decoder tokens
+            raw_text = " ".join(s["text"] for s in segments_data).strip()
+
+            # Cleaned text with runaway repetition loops collapsed (conservative safety net)
+            normalized_text = clean_repetitive_hallucinations(raw_text)
+
+            # Primary display text uses normalized_text if available, else raw_text
+            final_text = normalized_text if normalized_text else raw_text
 
             self.total_processed += 1
 
             return {
                 "success": True,
-                "text": full_text,
+                "text": final_text,
+                "raw_text": raw_text,
+                "normalized_text": normalized_text if normalized_text != raw_text else None,
                 "language": info.language,
                 "language_probability": round(info.language_probability, 3),
                 "duration": audio_duration,
@@ -218,6 +293,8 @@ class WhisperEngine:
                 "model": self.model_name,
                 "compute_type": self.compute_type,
                 "device": self.device,
+                "repetition_penalty": effective_rep_penalty,
+                "hotwords_used": effective_hotwords,
                 "segments": [SegmentItem(**s) for s in segments_data],
             }
 

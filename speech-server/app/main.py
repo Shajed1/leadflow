@@ -151,18 +151,23 @@ async def get_info():
 )
 async def transcribe_audio(
     file: UploadFile = File(..., description="Audio file binary (WebM, WAV, MP3, etc.)"),
-    language: Optional[str] = Form(None, description="Optional language ISO code ('bn', 'en'). Defaults to auto-detect."),
-    initial_prompt: Optional[str] = Form(None, description="Domain prompt to bias vocabulary (defaults to LeadFlow CRM & FROZEX)."),
+    language: Optional[str] = Form(None, description="Optional language ISO code ('bn', 'en', or 'auto'). Defaults to auto-detect."),
+    initial_prompt: Optional[str] = Form(None, description="Domain context prompt to bias vocabulary and syntax (defaults to natural LeadFlow & FROZEX prompt)."),
+    hotwords: Optional[str] = Form(None, description="Comma-separated vocabulary keywords/entities to positively bias decoding (e.g. 'FROZEX, LeadFlow, invoice')."),
     beam_size: Optional[int] = Form(None, description="Whisper beam size (1 for greedy/fastest, 5 for max accuracy)."),
     temperature: float = Form(0.0, description="Sampling temperature (0.0 for deterministic)."),
+    condition_on_previous_text: Optional[bool] = Form(None, description="Feed previous segment transcript to next. Defaults to False to stop repetition loops."),
+    repetition_penalty: Optional[float] = Form(None, description="Penalty for repeating tokens during beam search (defaults to 1.2)."),
+    no_repeat_ngram_size: Optional[int] = Form(None, description="Prevent repeating n-grams of this size (defaults to 3)."),
+    vad_filter: Optional[bool] = Form(None, description="Enable Voice Activity Detection silence filtering (defaults to True with 1500ms min silence)."),
     _: bool = Depends(verify_api_key),
 ):
     """
     1. Validates file header and limits (size, duration, format).
     2. Streams to temporary file on disk.
-    3. Executes faster-whisper CPU inference under a concurrency lock.
+    3. Executes faster-whisper CPU inference under a concurrency lock with anti-repetition decoding.
     4. Automatically deletes the temporary audio file in a finally block.
-    5. Returns structured transcript JSON with latency & segment details.
+    5. Returns structured transcript JSON with raw and normalized text, latency, & segment details.
     """
     temp_path: Optional[str] = None
     try:
@@ -175,8 +180,13 @@ async def transcribe_audio(
             probed_duration=probed_duration,
             language=language,
             initial_prompt=initial_prompt,
+            hotwords=hotwords,
             beam_size=beam_size,
             temperature=temperature,
+            condition_on_previous_text=condition_on_previous_text,
+            repetition_penalty=repetition_penalty,
+            no_repeat_ngram_size=no_repeat_ngram_size,
+            vad_filter=vad_filter,
         )
 
         return result

@@ -103,6 +103,8 @@ async def test_transcribe_auth_enforcement(monkeypatch):
             return {
                 "success": True,
                 "text": "LeadFlow CRM payment received",
+                "raw_text": "LeadFlow CRM payment received",
+                "normalized_text": None,
                 "language": "en",
                 "language_probability": 0.99,
                 "duration": 0.5,
@@ -111,6 +113,8 @@ async def test_transcribe_auth_enforcement(monkeypatch):
                 "model": "small",
                 "compute_type": "int8",
                 "device": "cpu",
+                "repetition_penalty": 1.2,
+                "hotwords_used": "FROZEX, LeadFlow",
                 "segments": []
             }
 

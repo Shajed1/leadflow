@@ -79,30 +79,39 @@ Transcribes audio into Bengali, English, or mixed Banglish. Supports WebM (brows
 |---|---|---|---|---|
 | `file` | Binary | **Yes** | — | Audio file (WebM, WAV, MP3, etc., max 15MB) |
 | `language` | string | No | `None` (auto) | Language code (`"bn"`, `"en"`, or leave blank for auto-detect) |
-| `initial_prompt` | string | No | LeadFlow prompt | Domain prompt biasing vocabulary towards `FROZEX`, `LeadFlow CRM`, and business terms |
+| `initial_prompt` | string | No | Language-specific prompt | Natural context sentence biasing vocabulary and grammar (avoids keyword lists) |
+| `hotwords` | string | No | Default CRM terms | Comma-separated target keywords/entities (e.g. `FROZEX, LeadFlow, invoice, payment`) |
+| `condition_on_previous_text` | boolean | No | `false` | When false, stops hallucination & repetition loops from cascading between segments |
+| `repetition_penalty` | float | No | `1.2` | Penalizes repeating tokens during beam search (> 1.0) |
+| `no_repeat_ngram_size` | integer | No | `3` | Prevents repeating 3-grams (e.g. loops of identical words/characters) |
 | `beam_size` | integer | No | `5` | Beam search width (`1` for greedy/fastest, `5` for max accuracy) |
-| `temperature` | float | No | `0.0` | Sampling temperature |
+| `temperature` | float | No | `0.0` | Sampling temperature (`0.0` for deterministic, prevents temperature fallback escalation) |
+| `vad_filter` | boolean | No | `true` | Silero Voice Activity Detection with 1500ms silence threshold to preserve natural pauses |
 
 **Success Response (200 OK):**
 ```json
 {
   "success": true,
-  "text": "FROZEX এর invoice কি passed হয়েছে?",
+  "text": "FROZEX কোম্পানির ক্লায়েন্ট পেমেন্ট স্ট্যাটাস এবং ইনভয়েস চেক করুন",
+  "raw_text": "FROZEX কোম্পানির ক্লায়েন্ট পেমেন্ট স্ট্যাটাস এবং ইনভয়েস চেক করুন",
+  "normalized_text": null,
   "language": "bn",
   "language_probability": 0.985,
-  "duration": 4.12,
-  "processing_time": 1.15,
-  "rtf": 0.28,
+  "duration": 11.58,
+  "processing_time": 3.13,
+  "rtf": 0.27,
   "model": "small",
   "compute_type": "int8",
   "device": "cpu",
+  "repetition_penalty": 1.2,
+  "hotwords_used": "FROZEX, LeadFlow, CRM, client, lead, invoice, payment, pass, fail, status, follow-up, পেমেন্ট, ইনভয়েস, ক্লায়েন্ট, লিড",
   "segments": [
     {
       "id": 0,
       "start": 0.0,
-      "end": 4.12,
-      "text": "FROZEX এর invoice কি passed হয়েছে?",
-      "confidence": -0.18
+      "end": 11.58,
+      "text": "FROZEX কোম্পানির ক্লায়েন্ট পেমেন্ট স্ট্যাটাস এবং ইনভয়েস চেক করুন",
+      "confidence": -0.19
     }
   ]
 }

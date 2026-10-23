@@ -19,6 +19,8 @@ class TranscribeResponse(BaseModel):
     """Structured response returned by POST /transcribe."""
     success: bool = Field(True, description="Whether the transcription succeeded")
     text: str = Field(..., description="Full combined transcribed text")
+    raw_text: str = Field(..., description="Unaltered raw transcription directly from Whisper decoder")
+    normalized_text: Optional[str] = Field(None, description="Cleaned transcript with runaway repetition loops collapsed")
     language: str = Field(..., description="Detected or specified language code (e.g. 'bn', 'en')")
     language_probability: float = Field(..., description="Confidence score for language detection (0.0 to 1.0)")
     duration: float = Field(..., description="Audio duration in seconds")
@@ -27,6 +29,8 @@ class TranscribeResponse(BaseModel):
     model: str = Field(..., description="Whisper model name used (e.g. 'small', 'base')")
     compute_type: str = Field(..., description="Quantization compute type (e.g. 'int8')")
     device: str = Field(..., description="Inference device (e.g. 'cpu')")
+    repetition_penalty: float = Field(1.2, description="Repetition penalty applied during beam search")
+    hotwords_used: Optional[str] = Field(None, description="Context vocabulary hotwords applied")
     segments: List[SegmentItem] = Field(default_factory=list, description="Detailed timestamped segments")
 
 
