@@ -4,7 +4,7 @@
  "version": "1.0.0",
  "type": "module",
  "scripts": {
-  "dev": "nodemon --watch src src/index.js",
+  "dev": "nodemon --watch src --watch ../.env src/index.js",
   "start": "node src/index.js",
   "seed:demo": "node src/index.js --seed-demo",
   "test": "node --test"

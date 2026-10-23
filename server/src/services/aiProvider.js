@@ -456,12 +456,14 @@ function callMockAI({ messages, tools }) {
  * Generate AI Response
  */
 export async function generateAIResponse({ messages, tools = TOOL_DEFINITIONS, systemPrompt }) {
+  // In automated test suite, use fast deterministic mock to avoid consuming live tokens or network dependency
+  if (process.env.NODE_ENV === 'test') {
+    return callMockAI({ messages, tools });
+  }
+
   // Primary Provider: OpenRouter (Mistral)
   if (cfg.AI_PROVIDER === 'openrouter' || cfg.OPENROUTER_API_KEY) {
     if (!cfg.OPENROUTER_API_KEY) {
-      if (process.env.NODE_ENV === 'test') {
-        return callMockAI({ messages, tools });
-      }
       return {
         content: '[DEMO MODE] OpenRouter API key is not configured. Please add OPENROUTER_API_KEY to your server .env file to enable live Mistral AI.',
         toolCalls: null,
