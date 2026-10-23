@@ -13,7 +13,7 @@ const DEFAULT_HOTWORDS = 'FROZEX, LeadFlow, CRM, client, lead, invoice, payment,
 export async function checkSpeechServerHealth() {
   const url = `${cfg.SPEECH_SERVER_URL || 'http://127.0.0.1:18000'}/health`;
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 4000);
+  const timer = setTimeout(() => ac.abort(), 8000);
 
   try {
     const res = await fetch(url, { signal: ac.signal });
