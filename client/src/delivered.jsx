@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api } from "./api";
+import { api, downloadBlob } from "./api";
 import { useA, useGet, Modal, KC, Load, Badge, $$ } from "./ui.jsx";
 
 const ST = {
@@ -126,6 +126,25 @@ function Detail({ del, onClose, onChange }) {
         <button className="btn" onClick={save}>Save</button>
         {del.contractUrl && <a className="btn o" target="_blank" rel="noreferrer" href={del.contractUrl}>Open contract</a>}
         {del.invoiceUrl && <a className="btn o" target="_blank" rel="noreferrer" href={del.invoiceUrl}>Open invoice</a>}
+        {l.paidCents >= l.feeCents && l.feeCents > 0 && (
+          <button
+            className="btn G"
+            onClick={async () => {
+              try {
+                const res = await api("/invoices/final", {
+                  method: "POST",
+                  body: { leadId: l._id || l.id },
+                });
+                await downloadBlob(`/invoices/${res.invoice._id}/pdf`, `Final-Invoice-${res.invoice.number}.pdf`);
+                toast("Final Paid Invoice downloaded");
+              } catch (err) {
+                toast(err.message);
+              }
+            }}
+          >
+            Final Paid Invoice (PDF)
+          </button>
+        )}
       </div>
 
       <h4 style={{ margin: "14px 0 6px" }}>Log a follow-up</h4>

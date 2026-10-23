@@ -1,4 +1,4 @@
-import {Router} from 'express';import {z} from 'zod';import mongoose from 'mongoose';import {Lead,Payment,User,Settings} from './models.js';import {auth,role,stepUp} from './auth.js';import {v,rl,audit,notify} from './security.js';import {cfg} from './config.js';
+import {Router} from 'express';import {z} from 'zod';import mongoose from 'mongoose';import {Lead,Payment,User,Settings,Invoice} from './models.js';import {auth,role,stepUp} from './auth.js';import {v,rl,audit,notify} from './security.js';import {cfg} from './config.js';
 const r=Router(),payR=Router(),idStr=z.string().regex(/^[a-f\d]{24}$/i),oid=z.object({id:idStr}),adm=q=>q.user.role==='admin',M='+feeCents +paidCents +payStatus',trusted=mongoose.trusted,today=()=>new Date().toISOString().slice(0,10);
 r.use(auth);payR.use(auth,role('admin'));
 const D=z.string().regex(/^\d{4}-\d{2}-\d{2}$/),T=z.string().regex(/^\d{2}:\d{2}$/),ST=z.enum(['pending','passed','failed','follow_up']),em=z.literal('');
@@ -7,7 +7,18 @@ email:z.string().email().max(120).optional().or(em),address:z.string().min(1).ma
 timeZone:z.string().max(60).optional(),currency:z.enum(['CAD','AUD','NZD','BDT','USD']).optional(),meetingDate:D,meetingTime:T,notes:z.string().max(2000).optional(),priority:z.enum(['low','medium','high']).optional(),source:z.string().max(60).optional(),tags:z.array(z.string().max(30)).max(10).optional()};
 const out=(l,u)=>{const o=l.toObject?l.toObject():{...l};delete o.__v;if(u.role!=='admin'){delete o.feeCents;delete o.paidCents;delete o.payStatus;delete o.adminNotes}return o};
 const scope=q=>adm(q)?{deleted:false}:{deleted:false,agent:q.user.id},find=(q,x={})=>{const c=Lead.find({...scope(q),...x});return adm(q)?c.select(M):c};
-const recalc=async l=>{const a=await Payment.aggregate([{$match:{lead:l._id,voided:false}},{$group:{_id:null,t:{$sum:'$amountCents'}}}]);l.paidCents=a[0]?.t||0;l.payStatus=!l.paidCents?'unpaid':l.paidCents>=l.feeCents?'paid':'partial';await l.save()};
+const recalc=async l=>{
+const a=await Payment.aggregate([{$match:{lead:l._id,voided:false}},{$group:{_id:null,t:{$sum:'$amountCents'}}}]);
+l.paidCents=a[0]?.t||0;l.payStatus=!l.paidCents?'unpaid':l.paidCents>=l.feeCents?'paid':'partial';await l.save();
+const invPays=await Payment.aggregate([{$match:{lead:l._id,voided:false,invoice:{$exists:true,$ne:null}}},{$group:{_id:'$invoice',t:{$sum:'$amountCents'}}}]);
+const payMap=new Map(invPays.map(x=>[String(x._id),x.t]));
+const invs=await Invoice.find({lead:l._id,voided:false});
+for(const inv of invs){
+if(inv.type==='final'){inv.paidCents=l.paidCents;inv.status=(l.paidCents>=l.feeCents&&l.feeCents>0)?'paid':'partial'}
+else{const p=payMap.get(String(inv._id))||0;inv.paidCents=p;inv.status=(p>=inv.amountDueCents)?'paid':(p>0?'partial':'requested')}
+await inv.save();
+}
+};
 r.get('/',v(z.object({status:ST.optional(),agent:idStr.optional(),q:z.string().max(60).optional(),pay:z.enum(['paid','partial','unpaid']).optional(),page:z.coerce.number().int().min(1).max(1000).default(1),limit:z.coerce.number().int().min(1).max(100).default(25)}).strict(),'query'),async(q,s)=>{
 const {status,agent,q:text,pay,page,limit}=q.query,f={};if(status)f.status=status;if(adm(q)){if(agent)f.agent=agent;if(pay){f.status='passed';f.payStatus=pay}}
 if(text){const re=new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i');f.$or=[{company:re},{contact:re},{phone:re}]}
@@ -30,12 +41,17 @@ const l=await Lead.findOne({_id:q.params.id,deleted:false}).select(M);if(!l)retu
 l.status=status;l.followUpDate=status==='follow_up'?followUpDate:undefined;l.followUpReason=status==='follow_up'?reason:undefined;if(status==='passed'&&!l.feeCents)l.feeCents=(await Settings.findOne({key:'main'}))?.defaultFeeCents??cfg.DEFAULT_FEE_CENTS;if(reason)l.adminNotes=reason;
 l.reviewedBy=q.user.id;l.reviewedAt=new Date();l.log.push({by:q.user.name,text:`Status: ${status}`+(reason?` (${reason})`:'')});await l.save();await audit(q,'lead_status',l.id,{status});notify(l.agent,`Your lead ${l.company} is now ${status}`);s.json({lead:out(l,q.user)})});
 r.delete('/:id',role('admin'),v(oid,'params'),async(q,s)=>{const l=await Lead.findByIdAndUpdate(q.params.id,{deleted:true});if(!l)return s.sendStatus(404);await audit(q,'lead_deleted',l.id);s.json({ok:true})});
-r.get('/:id/payments',role('admin'),v(oid,'params'),async(q,s)=>s.json({payments:await Payment.find({lead:q.params.id}).sort('-date').populate('recordedBy','name')}));
-r.post('/:id/payments',role('admin'),rl(30),v(oid,'params'),v(z.object({amountCents:z.number().int().min(1).max(1e9),date:D,note:z.string().max(200).optional(),confirmOver:z.boolean().optional()}).strict()),async(q,s)=>{
+r.get('/:id/payments',role('admin'),v(oid,'params'),async(q,s)=>s.json({payments:await Payment.find({lead:q.params.id}).sort('-date').populate('recordedBy','name').populate('invoice','number status')}));
+r.get('/:id/invoices',role('admin'),v(oid,'params'),async(q,s)=>s.json({invoices:await Invoice.find({lead:q.params.id}).sort('-createdAt').populate('approvedBy','name').populate('createdBy','name')}));
+r.post('/:id/payments',role('admin'),rl(30),v(oid,'params'),v(z.object({amountCents:z.number().int().min(1).max(1e9),date:D,note:z.string().max(200).optional(),method:z.enum(['Bank transfer','Apple Pay','Payoneer','PayPal','Other']).optional(),reference:z.string().max(100).optional(),invoiceId:idStr.optional(),confirmOver:z.boolean().optional()}).strict()),async(q,s)=>{
 if(q.body.date>today())return s.status(400).json({error:'Payment date cannot be in the future'});
 const l=await Lead.findOne({_id:q.params.id,deleted:false,status:'passed'}).select(M);if(!l)return s.status(404).json({error:'Only passed leads can take payments'});
 if(l.paidCents+q.body.amountCents>l.feeCents&&!q.body.confirmOver)return s.status(409).json({error:'This is more than the agreed fee',code:'OVERPAY'});
-const p=await Payment.create({lead:l.id,amountCents:q.body.amountCents,date:q.body.date,note:q.body.note,recordedBy:q.user.id});l.log.push({by:q.user.name,text:'Payment recorded'});await recalc(l);await audit(q,'payment_recorded',l.id,{amountCents:p.amountCents});s.status(201).json({payment:p,lead:out(l,q.user)})});
+let invId=q.body.invoiceId;if(!invId){const open=await Invoice.find({lead:l.id,voided:false,status:trusted({$in:['requested','partial']})});if(open.length===1)invId=open[0].id}
+const p=await Payment.create({lead:l.id,amountCents:q.body.amountCents,date:q.body.date,note:q.body.note,method:q.body.method,reference:q.body.reference,invoice:invId,recordedBy:q.user.id});
+l.log.push({by:q.user.name,text:'Payment recorded'});await recalc(l);await audit(q,'payment_recorded',l.id,{amountCents:p.amountCents,method:p.method,invoice:invId});
+if(p.method)await audit(q,'payment_method_recorded',p.id,{method:p.method});
+s.status(201).json({payment:p,lead:out(l,q.user)})});
 r.patch('/:id/fee',role('admin'),v(oid,'params'),v(z.object({feeCents:z.number().int().min(0).max(1e9)}).strict()),async(q,s)=>{
 const l=await Lead.findOne({_id:q.params.id,deleted:false,status:'passed'}).select(M);if(!l)return s.sendStatus(404);l.feeCents=q.body.feeCents;l.log.push({by:q.user.name,text:'Agreed fee updated'});await recalc(l);await audit(q,'fee_updated',l.id);s.json({lead:out(l,q.user)})});
 payR.get('/',v(z.object({pay:z.enum(['paid','partial','unpaid']).optional()}).strict(),'query'),async(q,s)=>{

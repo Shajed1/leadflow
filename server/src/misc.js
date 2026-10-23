@@ -1,4 +1,5 @@
 import { Router } from "express";
+import express from "express";
 import { z } from "zod";
 import mongoose from "mongoose";
 import {
@@ -13,7 +14,7 @@ import {
   DailyCalls,
   Sheet,
 } from "./models.js";
-import { auth, role } from "./auth.js";
+import { auth, role, stepUp } from "./auth.js";
 import { v, rl, audit, notify } from "./security.js";
 const idStr = z.string().regex(/^[a-f\d]{24}$/i),
   D = z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -609,11 +610,22 @@ setR.put(
   v(
     z
       .object({
-        agencyName: z.string().min(1).max(80),
-        agencyTimeZone: z.string().max(60),
-        defaultFeeCents: z.number().int().min(0).max(1e9),
-        sources: z.array(z.string().max(40)).max(30),
-        tags: z.array(z.string().max(30)).max(30),
+        agencyName: z.string().min(1).max(80).optional(),
+        agencyTimeZone: z.string().max(60).optional(),
+        defaultFeeCents: z.number().int().min(0).max(1e9).optional(),
+        sources: z.array(z.string().max(40)).max(30).optional(),
+        tags: z.array(z.string().max(30)).max(30).optional(),
+        companyLegalName: z.string().max(120).optional(),
+        companyAddress: z.string().max(240).optional(),
+        companyEmail: z.string().email().max(120).optional().or(z.literal("")),
+        companyPhone: z.string().max(40).optional(),
+        companyWebsite: z.string().url().max(200).optional().or(z.literal("")),
+        taxNumber: z.string().max(60).optional(),
+        taxLabel: z.string().max(30).optional(),
+        taxRatePct: z.number().min(0).max(100).optional(),
+        invoiceFooter: z.string().max(500).optional(),
+        defaultDueDays: z.number().int().min(1).max(90).optional(),
+        issuedBy: z.string().max(80).optional(),
       })
       .strict(),
   ),
@@ -627,6 +639,118 @@ setR.put(
     s.json({ settings: d });
   },
 );
+setR.put(
+  "/payment-instructions",
+  role("admin"),
+  stepUp,
+  v(
+    z
+      .object({
+        bank: z
+          .object({
+            enabled: z.boolean().default(true),
+            bankName: z.string().max(80).optional(),
+            accountName: z.string().max(80).optional(),
+            accountNumber: z.string().max(60).optional(),
+            routingSwift: z.string().max(60).optional(),
+          })
+          .optional(),
+        applePay: z
+          .object({
+            enabled: z.boolean().default(true),
+            identifier: z.string().max(80).optional(),
+          })
+          .optional(),
+        payoneer: z
+          .object({
+            enabled: z.boolean().default(true),
+            email: z.string().max(120).optional(),
+          })
+          .optional(),
+        paypal: z
+          .object({
+            enabled: z.boolean().default(true),
+            emailOrLink: z.string().max(200).optional(),
+          })
+          .optional(),
+        other: z
+          .object({
+            enabled: z.boolean().default(false),
+            note: z.string().max(300).optional(),
+          })
+          .optional(),
+      })
+      .strict(),
+  ),
+  async (q, s) => {
+    const cur = await getSet();
+    const curPi = cur.paymentInstructions?.toObject
+      ? cur.paymentInstructions.toObject()
+      : cur.paymentInstructions || {};
+    const updatedPi = { ...curPi };
+    for (const k of ["bank", "applePay", "payoneer", "paypal", "other"]) {
+      if (q.body[k]) updatedPi[k] = { ...(curPi[k] || {}), ...q.body[k] };
+    }
+    const d = await Settings.findOneAndUpdate(
+      { key: "main" },
+      { $set: { paymentInstructions: updatedPi } },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    );
+    await audit(q, "company_settings_changed", "payment_instructions", {
+      methods: Object.keys(q.body),
+    });
+    s.json({ settings: d });
+  },
+);
+setR.put(
+  "/logo",
+  role("admin"),
+  stepUp,
+  express.json({ limit: "500kb" }),
+  v(z.object({ logo: z.string().min(10) }).strict()),
+  async (q, s) => {
+    try {
+      const match = q.body.logo.match(/^data:image\/(png|jpeg|jpg);base64,(.+)$/);
+      const b64 = match ? match[2] : q.body.logo;
+      const buf = Buffer.from(b64, "base64");
+      if (buf.length > 350000)
+        return s.status(400).json({ error: "Logo exceeds 300 KB limit" });
+      const isPng =
+        buf.length >= 8 &&
+        buf
+          .subarray(0, 8)
+          .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      const isJpeg =
+        buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+      if (!isPng && !isJpeg)
+        return s
+          .status(400)
+          .json({ error: "Only PNG or JPEG images are allowed (no SVG)" });
+      const dataUri = `data:image/${isPng ? "png" : "jpeg"};base64,${buf.toString("base64")}`;
+      const d = await Settings.findOneAndUpdate(
+        { key: "main" },
+        { $set: { logoBase64: dataUri } },
+        { new: true, upsert: true, setDefaultsOnInsert: true },
+      );
+      await audit(q, "company_settings_changed", "logo", {
+        type: isPng ? "png" : "jpeg",
+        sizeBytes: buf.length,
+      });
+      s.json({ ok: true, settings: d });
+    } catch {
+      s.status(400).json({ error: "Invalid image format" });
+    }
+  },
+);
+setR.delete("/logo", role("admin"), stepUp, async (q, s) => {
+  const d = await Settings.findOneAndUpdate(
+    { key: "main" },
+    { $unset: { logoBase64: 1 } },
+    { new: true },
+  );
+  await audit(q, "company_settings_changed", "logo_cleared");
+  s.json({ ok: true, settings: d });
+});
 noR.get("/", async (q, s) =>
   s.json({
     notifications: await Notification.find({ user: q.user.id })

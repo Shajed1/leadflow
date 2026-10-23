@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
-import { api } from "./api";
+import { api, downloadBlob } from "./api";
 import { Icon, Area, Stack, Donut, SC, LB } from "./charts";
 import { Sheets, AgentSheets, Reports } from "./calls.jsx";
 import { Delivered, MarkDelivered } from "./delivered.jsx";
+import { InvoicesPage, RequestInvoiceModal, InvBadge } from "./invoices.jsx";
 import {
   Ctx,
   useA,
@@ -232,6 +233,7 @@ function Shell() {
     ? [
         ["", "home", "Main Dashboard"],
         ["leads", "list", "All Leads"],
+        ["invoices", "list", "Invoices"],
         ["agents", "users", "Agents"],
         ["sheets", "list", "Call Sheets"],
         ["new", "plus", "Add Lead"],
@@ -263,6 +265,8 @@ function Shell() {
   const page =
     R === "leads" ? (
       <Leads key={rid} q0={decodeURIComponent(rid || "")} />
+    ) : R === "invoices" ? (
+      <InvoicesPage />
     ) : R === "reports" ? (
       <Reports />
     ) : R === "sheets" ? (
@@ -733,8 +737,10 @@ function LeadModal({ id, onClose, onChange }) {
     adm = user.role === "admin",
     [d, e, rl] = useGet("/leads/" + id),
     [pm, , rp] = useGet(adm ? `/leads/${id}/payments` : null),
-    [f, setF] = useState({ fd: "", nt: "", fee: "", amt: "", note: "" }),
-    [ed, setEd] = useState(false);
+    [invs, , ri] = useGet(adm ? `/invoices/lead/${id}` : null),
+    [f, setF] = useState({ fd: "", nt: "", fee: "", amt: "", note: "", method: "Bank transfer", ref: "", invoiceId: "" }),
+    [ed, setEd] = useState(false),
+    [reqInv, setReqInv] = useState(false);
   useEffect(() => {
     if (d) {
       const l = d.lead;
@@ -746,6 +752,14 @@ function LeadModal({ id, onClose, onChange }) {
       }));
     }
   }, [d]);
+  useEffect(() => {
+    if (invs?.invoices) {
+      const open = invs.invoices.filter((i) => !i.voided && ["requested", "partial"].includes(i.status));
+      if (open.length === 1) {
+        setF((x) => (x.invoiceId ? x : { ...x, invoiceId: open[0]._id }));
+      }
+    }
+  }, [invs]);
   if (!d)
     return (
       <Modal onClose={onClose}>
@@ -760,6 +774,7 @@ function LeadModal({ id, onClose, onChange }) {
         await fn();
         rl();
         rp();
+        ri && ri();
         onChange();
       } catch (x) {
         toast(x.message);
@@ -784,6 +799,9 @@ function LeadModal({ id, onClose, onChange }) {
           amountCents: Math.round(parseFloat(f.amt) * 100),
           date: ago(0),
           note: f.note || undefined,
+          method: f.method || undefined,
+          reference: f.ref || undefined,
+          invoiceId: f.invoiceId || undefined,
         };
         try {
           await post(b);
@@ -796,11 +814,49 @@ function LeadModal({ id, onClose, onChange }) {
           else throw x;
         }
         toast("Payment recorded");
-        setF({ ...f, amt: "", note: "" });
+        setF({ ...f, amt: "", note: "", ref: "", invoiceId: "" });
+        ri && ri();
       });
   const paid = l.paidCents || 0,
     pc = l.feeCents ? Math.min(100, Math.round((paid / l.feeCents) * 100)) : 0,
     cur = l.currency;
+  const downloadFinal = async () => {
+    try {
+      const res = await api("/invoices/final", {
+        method: "POST",
+        body: { leadId: l._id || l.id },
+      });
+      await downloadBlob(`/invoices/${res.invoice._id}/pdf`, `Final-Invoice-${res.invoice.number}.pdf`);
+      toast("Final Paid Invoice downloaded");
+      ri && ri();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  const getReceipt = async (p) => {
+    try {
+      const res = await api(`/invoices/from-payment/${p._id}`, { method: "POST" });
+      await downloadBlob(`/invoices/${res.invoice._id}/pdf`, `Receipt-${res.invoice.number}.pdf`);
+      toast("Receipt downloaded");
+      rp();
+      ri && ri();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  const copyMsg = (inv) => {
+    const contact = l.contact || "there";
+    const num = inv.number;
+    const due = $$(inv.amountDueCents, cur);
+    const alreadyPaid = inv.alreadyPaidCents ?? (l.paidCents || 0);
+    const remCents = inv.status === 'paid'
+      ? Math.max(0, (l.feeCents || 0) - (l.paidCents || 0))
+      : Math.max(0, (l.feeCents || 0) - alreadyPaid - (inv.amountDueCents || 0));
+    const rem = $$(remCents, cur);
+    const msg = `Hi ${contact}, please find invoice ${num}. Amount due now: ${due}. Remaining after payment: ${rem}.`;
+    navigator.clipboard?.writeText(msg);
+    toast("Client message copied to clipboard");
+  };
   if (ed)
     return (
       <Modal onClose={() => setEd(false)}>
@@ -908,9 +964,23 @@ function LeadModal({ id, onClose, onChange }) {
       )}
       {adm && l.status === "passed" && (
         <>
-          <h4 style={{ margin: "18px 0 8px" }}>
-            Payment <PB s={l.payStatus} />
-          </h4>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "18px 0 8px" }}>
+            <h4 style={{ margin: 0 }}>
+              Payment <PB s={l.payStatus} />
+            </h4>
+            <div>
+              {l.feeCents > paid && (
+                <button className="btn o" style={{ padding: "4px 10px", fontSize: 12, marginRight: 8 }} onClick={() => setReqInv(true)}>
+                  Request invoice
+                </button>
+              )}
+              {paid >= l.feeCents && l.feeCents > 0 && (
+                <button className="btn G" style={{ padding: "4px 10px", fontSize: 12 }} onClick={downloadFinal}>
+                  Final Invoice (PDF)
+                </button>
+              )}
+            </div>
+          </div>
           <div className="fg" style={{ fontSize: 13 }}>
             <div>
               <label>Agreed fee</label>
@@ -933,13 +1003,91 @@ function LeadModal({ id, onClose, onChange }) {
               </div>
             </div>
           </div>
+
+          <div style={{ marginTop: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+              <label style={{ fontSize: 12, fontWeight: 700, color: "var(--m)" }}>
+                INVOICES & INSTALLMENTS ({invs?.invoices?.length || 0})
+              </label>
+              {l.feeCents > paid && (
+                <button
+                  className="btn o"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() => setReqInv(true)}
+                >
+                  + Request invoice
+                </button>
+              )}
+            </div>
+            {invs?.invoices?.map((inv) => (
+              <div
+                key={inv._id}
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  background: "var(--bg)",
+                  padding: "8px 10px",
+                  borderRadius: 10,
+                  marginBottom: 6,
+                }}
+              >
+                <div>
+                  <b>{inv.number}</b> <InvBadge s={inv.status} />{" "}
+                  {inv.type === "final" && (
+                    <small style={{ color: "var(--g)", fontWeight: 700 }}>FINAL</small>
+                  )}
+                  <div className="sub">
+                    Due: {inv.dueDate} | Due: {$$(inv.amountDueCents, cur)} | Paid: {$$(inv.paidCents, cur)}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    className="btn o"
+                    style={{ padding: "4px 8px", fontSize: 11 }}
+                    onClick={() =>
+                      downloadBlob(`/invoices/${inv._id}/pdf`, `Invoice-${inv.number}.pdf`)
+                    }
+                  >
+                    PDF
+                  </button>
+                  <button
+                    className="btn o"
+                    style={{ padding: "4px 8px", fontSize: 11 }}
+                    onClick={() => copyMsg(inv)}
+                  >
+                    Copy
+                  </button>
+                </div>
+              </div>
+            ))}
+            {invs && !invs.invoices.length && (
+              <div style={{ color: "#A3AED0", fontSize: 12 }}>No invoices created yet</div>
+            )}
+          </div>
+
           <div className="tl">
             {pm?.payments.map((p) => (
               <div
                 key={p._id}
                 style={{ textDecoration: p.voided ? "line-through" : "none" }}
               >
-                {p.date}: {$$(p.amountCents, cur)} {p.note && `(${p.note})`}{" "}
+                {p.date}: {$$(p.amountCents, cur)}{" "}
+                {p.method && <span className="chip" style={{ padding: "2px 6px", fontSize: 11 }}>{p.method}</span>}{" "}
+                {p.reference && <small style={{ color: "var(--m)" }}>Ref: {p.reference} </small>}
+                {p.note && `(${p.note})`}{" "}
+                {!p.voided && (
+                  <a
+                    href="#"
+                    style={{ marginRight: 8 }}
+                    onClick={(ev) => {
+                      ev.preventDefault();
+                      getReceipt(p);
+                    }}
+                  >
+                    receipt
+                  </a>
+                )}
                 {!p.voided && (
                   <a
                     href="#"
@@ -985,6 +1133,37 @@ function LeadModal({ id, onClose, onChange }) {
               <label>Add payment ({cur})</label>
               <input type="number" value={f.amt} onChange={set("amt")} />
             </div>
+            <div>
+              <label>Payment Method</label>
+              <select value={f.method || "Bank transfer"} onChange={set("method")}>
+                <option value="Bank transfer">Bank transfer</option>
+                <option value="Apple Pay">Apple Pay</option>
+                <option value="Payoneer">Payoneer</option>
+                <option value="PayPal">PayPal</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+            <div>
+              <label>Transaction Reference / ID</label>
+              <input
+                value={f.ref || ""}
+                onChange={set("ref")}
+                placeholder="e.g. TXN-12345, Interac ref"
+              />
+            </div>
+            <div className="w">
+              <label>Link to Open Invoice</label>
+              <select value={f.invoiceId || ""} onChange={set("invoiceId")}>
+                <option value="">None / Auto-select</option>
+                {invs?.invoices
+                  ?.filter((i) => !i.voided && ["requested", "partial"].includes(i.status))
+                  .map((i) => (
+                    <option key={i._id} value={i._id}>
+                      {i.number} - Due {$$(i.amountDueCents, cur)} (Due {i.dueDate})
+                    </option>
+                  ))}
+              </select>
+            </div>
             <div className="w">
               <label>Note</label>
               <input
@@ -998,6 +1177,17 @@ function LeadModal({ id, onClose, onChange }) {
             Record payment
           </button>
           <MarkDelivered lead={l} onDone={onChange} />
+          {reqInv && (
+            <RequestInvoiceModal
+              lead={l}
+              onClose={() => setReqInv(false)}
+              onDone={() => {
+                ri && ri();
+                rl();
+                rp();
+              }}
+            />
+          )}
         </>
       )}
       <h4 style={{ margin: "18px 0 0" }}>Activity</h4>

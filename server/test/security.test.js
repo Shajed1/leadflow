@@ -1,5 +1,5 @@
-import {test,before,after} from 'node:test';import assert from 'node:assert/strict';import request from 'supertest';import {MongoMemoryServer} from 'mongodb-memory-server';import mongoose from 'mongoose';
-process.env.NODE_ENV='test';process.env.JWT_SECRET='t'.repeat(48);
+import {test,before,after} from 'node:test';import assert from 'node:assert/strict';import request from 'supertest';import {MongoMemoryServer} from 'mongodb-memory-server';import mongoose from 'mongoose';import path from 'path';
+process.env.NODE_ENV='test';process.env.JWT_SECRET='t'.repeat(48);process.env.MONGOMS_DOWNLOAD_DIR=path.resolve(import.meta.dirname,'../../node_modules/.cache/mongodb-memory-server');
 const {app}=await import('../src/app.js'),{User,Lead}=await import('../src/models.js'),{hash}=await import('../src/auth.js');let mem,lead;const PW='Str0ngPassw0rd!';
 const tok=r=>/csrf_token=([^;]+)/.exec(r.headers['set-cookie'].join(';'))[1];
 async function login(u,p=PW){const a=request.agent(app),t0=tok(await a.get('/api/v1/auth/csrf')),l=await a.post('/api/v1/auth/login').set('X-CSRF-Token',t0).send({username:u,password:p});return{a,l,t:l.status===200?tok(l):t0}}
