@@ -132,14 +132,6 @@ function callMockAI({ messages, tools }) {
 
     if (resData?.financialSummary) {
       const f = resData.financialSummary;
-      const isBn = messages.some(m => /koto|taka|koreche|payment/i.test(m.content || ''));
-      if (isBn) {
-        return {
-          content: `${resData.company}-এর পেমেন্ট তথ্য:\n• মোট কন্ট্রাক্ট ফি: ${f.totalContractFee}\n• এ পর্যন্ত পরিশোধ: ${f.totalPaidToDate}\n• অবশিষ্ট ব্যালেন্স: ${f.remainingBalance}\n• বর্তমান স্ট্যাটাস: ${f.paymentStatus.toUpperCase()}${f.isFullyPaid ? ' (সম্পূর্ণ পরিশোধিত)' : ''}\n\nবিস্তারিত দেখতে নিচে লিংকে ক্লিক করতে পারেন।`,
-          toolCalls: null,
-          provider: 'mock'
-        };
-      }
       return {
         content: `Payment summary for ${resData.company}:\n• Total Project Fee: ${f.totalContractFee}\n• Paid to Date: ${f.totalPaidToDate}\n• Remaining Balance: ${f.remainingBalance}\n• Status: ${f.paymentStatus.toUpperCase()}${f.isFullyPaid ? ' (Fully Paid)' : ''}`,
         toolCalls: null,
@@ -214,17 +206,25 @@ function callMockAI({ messages, tools }) {
     };
   }
 
-  // 2. Lead creation queries
+  // 2. Lead & Client creation queries
   if (
-    /create (?:a )?lead|new lead|add lead|lead create|notun lead|lead banaw/i.test(text)
+    /(?:create|add|new|want to add|want to create)\s+(?:a\s+)?(?:lead|client)|(?:lead|client)\s+(?:create|add)/i.test(text)
   ) {
-    // Extract info if present
     const compMatch = lastMsg.content.match(/(?:for|company|name[:\s])\s*([A-Za-z0-9\s&.-]+?)(?:\.|\,|$|\bwith\b|\bbudget\b|\bcontact\b)/i);
     const contactMatch = lastMsg.content.match(/(?:contact|person|contact person|is)\s*([A-Za-z\s]+?)(?:\.|\,|$|\bbudget\b|\bphone\b)/i);
     const budgetMatch = lastMsg.content.match(/(?:budget|fee|cost)[:\s]*([0-9,]+)/i);
 
+    // If no company name or specific details given, ask clarifying question
+    if (!compMatch && !contactMatch && !budgetMatch) {
+      return {
+        content: "I'd be glad to help you draft a new client or lead. Please provide the company name, contact person, and estimated budget (e.g., 'Add a client for Zenith Corp, contact Sarah, budget 5,000 CAD').",
+        toolCalls: null,
+        provider: 'mock'
+      };
+    }
+
     const comp = compMatch?.[1]?.trim() || 'New Project Corp';
-    const contact = contactMatch?.[1]?.trim() || 'Rahim';
+    const contact = contactMatch?.[1]?.trim() || 'Business Contact';
     const fee = budgetMatch ? parseInt(budgetMatch[1].replace(/,/g, ''), 10) * 100 : 500000;
 
     return {
@@ -299,15 +299,6 @@ function callMockAI({ messages, tools }) {
   }
 
   // Conversational response
-  const isBn = /kemon|ki|shon|bolo|bhai|apni|tumi|valo/i.test(text);
-  if (isBn) {
-    return {
-      content: 'হ্যালো সুপার এডমিন! আমি LeadFlow AI Copilot। আমি আপনাকে CRM লিড অনুসন্ধান, ক্লায়েন্ট পেমেন্ট ব্যালেন্স চেক, নতুন লিড ড্রাফট তৈরি এবং ড্যাশবোর্ড নেভিগেশনে সাহায্য করতে পারি। আপনি কি জানতে চান?',
-      toolCalls: null,
-      provider: 'mock'
-    };
-  }
-
   return {
     content: 'Hello Super Admin! I am your LeadFlow AI Copilot. I can help you search CRM leads, verify client payments and contract balances, draft new leads, review follow-up tasks, and navigate across the CRM dashboard. How may I assist you today?',
     toolCalls: null,

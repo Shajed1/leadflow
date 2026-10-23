@@ -1,15 +1,99 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from './api';
 import { useA } from './ui';
-import { Icon } from './charts';
+
+// Crisp SVG Icons (no raw emojis)
+const SparkleIcon = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+    <path d="M12 2L14.4 7.6L20 10L14.4 12.4L12 18L9.6 12.4L4 10L9.6 7.6L12 2Z" />
+  </svg>
+);
+
+const MicIcon = ({ size = 16, color = 'currentColor' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+    <line x1="12" y1="19" x2="12" y2="23" />
+    <line x1="8" y1="23" x2="16" y2="23" />
+  </svg>
+);
+
+const SendIcon = ({ size = 14, color = 'currentColor' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    <line x1="22" y1="2" x2="11" y2="13" />
+    <polygon points="22 2 15 22 11 13 2 9 22 2" />
+  </svg>
+);
+
+const SpeakerIcon = ({ size = 14, color = 'currentColor' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+    <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+    <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+  </svg>
+);
+
+const RefreshIcon = ({ size = 14, color = 'currentColor' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="23 4 23 10 17 10" />
+    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+  </svg>
+);
+
+const CloseIcon = ({ size = 15, color = 'currentColor' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <line x1="18" y1="6" x2="6" y2="18" />
+    <line x1="6" y1="6" x2="18" y2="18" />
+  </svg>
+);
+
+const CheckIcon = ({ size = 14, color = 'currentColor' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="20 6 9 17 4 12" />
+  </svg>
+);
+
+// Helper to format simple markdown bold text
+function formatContent(text) {
+  if (!text) return null;
+  const lines = text.split('\n');
+
+  return lines.map((line, lIdx) => {
+    // Bullet list item
+    if (line.trim().startsWith('•') || line.trim().startsWith('-')) {
+      const bulletContent = line.replace(/^[•-]\s*/, '');
+      return (
+        <div key={lIdx} style={{ display: 'flex', gap: 8, marginTop: 4, marginBottom: 2 }}>
+          <span style={{ color: 'var(--p)', fontWeight: 800 }}>•</span>
+          <span style={{ flex: 1 }}>{renderBoldSegments(bulletContent)}</span>
+        </div>
+      );
+    }
+
+    return (
+      <div key={lIdx} style={{ minHeight: line.trim() ? undefined : 8, marginBottom: 2 }}>
+        {renderBoldSegments(line)}
+      </div>
+    );
+  });
+}
+
+function renderBoldSegments(str) {
+  const parts = str.split(/(\*\*.*?\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return <strong key={i} style={{ color: 'var(--t)', fontWeight: 700 }}>{part.slice(2, -2)}</strong>;
+    }
+    return part;
+  });
+}
 
 export function AICopilot() {
-  const { user, toast } = useA();
+  const { toast } = useA();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState([]);
-  const [lang, setLang] = useState('bn-BD'); // 'bn-BD' or 'en-US'
   const [voiceReply, setVoiceReply] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -18,7 +102,7 @@ export function AICopilot() {
   const messagesEndRef = useRef(null);
   const recognitionRef = useRef(null);
 
-  // Load history when opened
+  // Load chat history when opened
   useEffect(() => {
     if (open && messages.length === 0) {
       api('/copilot/history')
@@ -31,12 +115,12 @@ export function AICopilot() {
     }
   }, [open]);
 
-  // Auto-scroll to bottom
+  // Auto-scroll
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
 
-  // Clean up speech recognition & synthesis on unmount
+  // Clean up speech recognition & synthesis
   useEffect(() => {
     return () => {
       if (recognitionRef.current) {
@@ -48,11 +132,11 @@ export function AICopilot() {
     };
   }, []);
 
-  // Web Speech API - Voice to Text
+  // Web Speech API - Voice Recognition (Chrome)
   const toggleListening = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      toast('Voice recognition is not supported in this browser. Please use Google Chrome.');
+      toast('Speech recognition requires Google Chrome.');
       return;
     }
 
@@ -67,14 +151,11 @@ export function AICopilot() {
     try {
       const recognition = new SpeechRecognition();
       recognitionRef.current = recognition;
-      recognition.lang = lang;
+      recognition.lang = 'en-US';
       recognition.continuous = false;
       recognition.interimResults = true;
 
-      recognition.onstart = () => {
-        setIsListening(true);
-      };
-
+      recognition.onstart = () => setIsListening(true);
       recognition.onresult = (event) => {
         let transcript = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -86,18 +167,15 @@ export function AICopilot() {
       recognition.onerror = (event) => {
         setIsListening(false);
         if (event.error === 'not-allowed') {
-          toast('Microphone access was denied. Please allow microphone in browser settings.');
+          toast('Microphone access denied. Please allow microphone in Chrome settings.');
         } else if (event.error !== 'no-speech') {
           toast(`Voice input error: ${event.error}`);
         }
       };
 
-      recognition.onend = () => {
-        setIsListening(false);
-      };
-
+      recognition.onend = () => setIsListening(false);
       recognition.start();
-    } catch (err) {
+    } catch {
       setIsListening(false);
       toast('Could not start speech recognition');
     }
@@ -108,24 +186,15 @@ export function AICopilot() {
     if (!window.speechSynthesis) return;
     window.speechSynthesis.cancel();
 
-    // Clean markdown/bullet points for smooth speech
-    const cleanSpeech = text
-      .replace(/[•*#_`]/g, '')
-      .replace(/\n+/g, '. ')
-      .trim();
-
+    const cleanSpeech = text.replace(/[•*#_`]/g, '').replace(/\n+/g, '. ').trim();
     if (!cleanSpeech) return;
 
     const utterance = new SpeechSynthesisUtterance(cleanSpeech);
-    utterance.lang = lang;
+    utterance.lang = 'en-US';
 
-    // Pick suitable voice if available
     const voices = window.speechSynthesis.getVoices();
-    const voicePrefix = lang.startsWith('bn') ? 'bn' : 'en';
-    const matchedVoice = voices.find(v => v.lang.startsWith(voicePrefix));
-    if (matchedVoice) {
-      utterance.voice = matchedVoice;
-    }
+    const matchedVoice = voices.find(v => v.lang.startsWith('en'));
+    if (matchedVoice) utterance.voice = matchedVoice;
 
     utterance.onstart = () => setIsSpeaking(true);
     utterance.onend = () => setIsSpeaking(false);
@@ -141,21 +210,21 @@ export function AICopilot() {
     }
   };
 
-  // Send message to AI backend
-  const handleSend = async (e) => {
+  // Send message
+  const handleSend = async (e, textToSend) => {
     e?.preventDefault();
-    const trimmed = input.trim();
-    if (!trimmed || loading) return;
+    const text = (textToSend || input).trim();
+    if (!text || loading) return;
 
     setInput('');
-    const userMsg = { role: 'user', content: trimmed, createdAt: new Date() };
+    const userMsg = { role: 'user', content: text, createdAt: new Date() };
     setMessages(prev => [...prev, userMsg]);
     setLoading(true);
 
     try {
       const res = await api('/copilot/chat', {
         method: 'POST',
-        body: { message: trimmed }
+        body: { message: text }
       });
 
       const assistantMsg = {
@@ -168,15 +237,13 @@ export function AICopilot() {
 
       setMessages(prev => [...prev, assistantMsg]);
 
-      // If voice reply is on, speak response
       if (voiceReply && res.content) {
         speakText(res.content);
       }
 
-      // If navigation requested, apply it
       if (res.navigation?.hash) {
         location.hash = res.navigation.hash;
-        toast(`Navigated to ${res.navigation.label || 'page'}`);
+        toast(`Opened ${res.navigation.label || 'page'}`);
       }
     } catch (err) {
       toast(err.message || 'Error communicating with AI Copilot');
@@ -184,7 +251,7 @@ export function AICopilot() {
         ...prev,
         {
           role: 'assistant',
-          content: 'Sorry, I encountered an error processing your request. Please try again.',
+          content: 'Sorry, I encountered an issue. Please try again.',
           createdAt: new Date()
         }
       ]);
@@ -193,7 +260,7 @@ export function AICopilot() {
     }
   };
 
-  // Action Confirmation
+  // Confirm pending action
   const confirmAction = async (actionId) => {
     try {
       setConfirmingId(actionId);
@@ -204,7 +271,6 @@ export function AICopilot() {
 
       toast(res.message || 'Action executed successfully');
 
-      // Update message action status
       setMessages(prev =>
         prev.map(m => {
           if (m.action?.actionId === actionId) {
@@ -223,6 +289,7 @@ export function AICopilot() {
     }
   };
 
+  // Cancel pending action
   const cancelAction = async (actionId) => {
     try {
       await api('/copilot/cancel-action', {
@@ -246,7 +313,7 @@ export function AICopilot() {
     }
   };
 
-  // Start fresh conversation
+  // Reset conversation
   const handleNewChat = async () => {
     stopSpeaking();
     try {
@@ -260,7 +327,7 @@ export function AICopilot() {
 
   return (
     <>
-      {/* Floating Action Button */}
+      {/* Sleek Floating Launcher */}
       {!open && (
         <button
           onClick={() => setOpen(true)}
@@ -268,50 +335,56 @@ export function AICopilot() {
             position: 'fixed',
             bottom: 24,
             right: 24,
-            height: 54,
+            height: 50,
             padding: '0 20px',
-            borderRadius: 27,
+            borderRadius: 25,
             background: 'linear-gradient(135deg, #4318FF 0%, #6AD2FF 100%)',
-            color: '#fff',
+            color: '#ffffff',
             border: 'none',
             display: 'flex',
             alignItems: 'center',
             gap: 10,
             cursor: 'pointer',
-            boxShadow: '0 12px 30px rgba(67, 24, 255, 0.35)',
+            boxShadow: '0 10px 25px -4px rgba(67, 24, 255, 0.45), 0 4px 12px rgba(106, 210, 255, 0.25)',
             zIndex: 990,
             fontWeight: 700,
-            fontSize: 14,
-            transition: 'transform 0.2s, box-shadow 0.2s'
+            fontSize: 13.5,
+            transition: 'transform 0.18s ease, box-shadow 0.18s ease'
           }}
-          title="Open Super Admin AI Copilot"
+          onMouseEnter={e => {
+            e.currentTarget.style.transform = 'translateY(-2px)';
+          }}
+          onMouseLeave={e => {
+            e.currentTarget.style.transform = 'translateY(0)';
+          }}
+          title="Open AI Copilot"
         >
-          <span style={{ fontSize: 18 }}>✨</span>
+          <SparkleIcon size={18} />
           <span>AI Copilot</span>
           <span
             style={{
-              width: 8,
-              height: 8,
+              width: 7,
+              height: 7,
               borderRadius: '50%',
               background: '#05CD99',
-              display: 'inline-block'
+              boxShadow: '0 0 6px #05CD99'
             }}
           />
         </button>
       )}
 
-      {/* Floating Expandable Chat Panel */}
+      {/* Floating Chat Modal Panel */}
       {open && (
         <div
           style={{
             position: 'fixed',
             bottom: 24,
             right: 24,
-            width: 'min(440px, calc(100vw - 32px))',
-            height: 'min(620px, calc(100vh - 48px))',
+            width: 'min(420px, calc(100vw - 28px))',
+            height: 'min(610px, calc(100vh - 44px))',
             background: 'var(--c)',
-            borderRadius: 24,
-            boxShadow: '0 20px 50px rgba(112, 144, 176, 0.25)',
+            borderRadius: 22,
+            boxShadow: '0 24px 60px -12px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.07)',
             border: '1px solid var(--l)',
             display: 'flex',
             flexDirection: 'column',
@@ -324,57 +397,52 @@ export function AICopilot() {
             style={{
               padding: '14px 18px',
               borderBottom: '1px solid var(--l)',
-              background: 'linear-gradient(135deg, rgba(67, 24, 255, 0.04) 0%, rgba(106, 210, 255, 0.08) 100%)',
+              background: 'var(--c)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: 8
+              gap: 12
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {/* Title & Badge */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
               <div
                 style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 10,
-                  background: 'linear-gradient(135deg, var(--p), var(--s))',
+                  width: 36,
+                  height: 36,
+                  borderRadius: 11,
+                  background: 'linear-gradient(135deg, #4318FF 0%, #6AD2FF 100%)',
                   display: 'grid',
                   placeItems: 'center',
                   color: '#fff',
-                  fontSize: 16
+                  boxShadow: '0 4px 12px rgba(67, 24, 255, 0.35)'
                 }}
               >
-                ✨
+                <SparkleIcon size={18} />
               </div>
               <div>
-                <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--t)' }}>
+                <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--t)', letterSpacing: '-0.2px' }}>
                   LeadFlow Copilot
                 </div>
-                <div style={{ fontSize: 11, color: '#05CD99', fontWeight: 600 }}>
-                  ● Super Admin Exclusive
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: '#05CD99',
+                      boxShadow: '0 0 6px #05CD99'
+                    }}
+                  />
+                  <span style={{ fontSize: 11, color: '#05CD99', fontWeight: 600 }}>
+                    Super Admin Exclusive
+                  </span>
                 </div>
               </div>
             </div>
 
-            {/* Quick Controls */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              {/* Language Switcher */}
-              <button
-                type="button"
-                onClick={() => setLang(l => (l === 'bn-BD' ? 'en-US' : 'bn-BD'))}
-                className="tab"
-                style={{
-                  padding: '4px 8px',
-                  fontSize: 11,
-                  borderRadius: 8,
-                  background: 'var(--bg)'
-                }}
-                title="Toggle Speech Recognition Language"
-              >
-                {lang === 'bn-BD' ? '🇧🇩 বাংলা' : '🇺🇸 English'}
-              </button>
-
+            {/* Header Control Buttons */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               {/* Voice Reply Toggle */}
               <button
                 type="button"
@@ -382,59 +450,85 @@ export function AICopilot() {
                   if (voiceReply) stopSpeaking();
                   setVoiceReply(v => !v);
                 }}
-                className={`tab ${voiceReply ? 'on' : ''}`}
                 style={{
-                  padding: '4px 8px',
-                  fontSize: 11,
-                  borderRadius: 8
+                  width: 32,
+                  height: 32,
+                  borderRadius: 8,
+                  border: 0,
+                  background: voiceReply ? 'rgba(67, 24, 255, 0.15)' : 'transparent',
+                  color: voiceReply ? 'var(--p)' : 'var(--m)',
+                  cursor: 'pointer',
+                  display: 'grid',
+                  placeItems: 'center',
+                  transition: 'all 0.15s ease'
                 }}
-                title="Toggle Text-to-Speech Voice Replies"
+                title={voiceReply ? 'Voice reply enabled' : 'Voice reply muted'}
               >
-                {voiceReply ? '🔊 Voice On' : '🔇 Voice Off'}
+                <SpeakerIcon size={15} />
               </button>
 
-              {/* New Chat */}
+              {/* Clear / New Chat */}
               <button
                 type="button"
                 onClick={handleNewChat}
-                className="ib"
-                style={{ padding: 4 }}
-                title="Start New Conversation"
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 8,
+                  border: 0,
+                  background: 'transparent',
+                  color: 'var(--m)',
+                  cursor: 'pointer',
+                  display: 'grid',
+                  placeItems: 'center',
+                  transition: 'background 0.15s ease'
+                }}
+                title="Start new conversation"
               >
-                <Icon n="plus" />
+                <RefreshIcon size={14} />
               </button>
 
-              {/* Close Button */}
+              {/* Close Panel */}
               <button
                 type="button"
                 onClick={() => {
                   stopSpeaking();
                   setOpen(false);
                 }}
-                className="ib"
-                style={{ padding: 4 }}
-                title="Close Copilot"
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 8,
+                  border: 0,
+                  background: 'transparent',
+                  color: 'var(--m)',
+                  cursor: 'pointer',
+                  display: 'grid',
+                  placeItems: 'center',
+                  transition: 'background 0.15s ease'
+                }}
+                title="Close"
               >
-                <Icon n="x" />
+                <CloseIcon size={15} />
               </button>
             </div>
           </div>
 
-          {/* Speaking Banner */}
+          {/* Speaking Audio Banner */}
           {isSpeaking && (
             <div
               style={{
                 background: 'rgba(5, 205, 153, 0.12)',
                 color: '#05CD99',
-                padding: '4px 16px',
-                fontSize: 11,
+                padding: '6px 16px',
+                fontSize: 11.5,
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
                 fontWeight: 600
               }}
             >
-              <span>Speaking response...</span>
+              <span>Speaking audio...</span>
               <button
                 type="button"
                 onClick={stopSpeaking}
@@ -452,48 +546,75 @@ export function AICopilot() {
             </div>
           )}
 
-          {/* Messages List */}
+          {/* Messages Feed */}
           <div
             style={{
               flex: 1,
               overflowY: 'auto',
-              padding: '16px 14px',
+              padding: '18px 16px',
               display: 'flex',
               flexDirection: 'column',
-              gap: 12
+              gap: 14
             }}
           >
+            {/* Empty State / Quick Prompts */}
             {messages.length === 0 && (
-              <div style={{ textAlign: 'center', margin: 'auto', color: 'var(--m)', padding: 20 }}>
-                <div style={{ fontSize: 32, marginBottom: 8 }}>✨</div>
-                <div style={{ fontWeight: 700, color: 'var(--t)', marginBottom: 4 }}>
-                  Welcome, Super Admin
+              <div
+                style={{
+                  margin: 'auto 0',
+                  textAlign: 'center',
+                  padding: '16px 8px'
+                }}
+              >
+                <div
+                  style={{
+                    width: 48,
+                    height: 48,
+                    borderRadius: 16,
+                    background: 'linear-gradient(135deg, rgba(67, 24, 255, 0.15) 0%, rgba(106, 210, 255, 0.15) 100%)',
+                    color: 'var(--p)',
+                    display: 'grid',
+                    placeItems: 'center',
+                    margin: '0 auto 12px'
+                  }}
+                >
+                  <SparkleIcon size={24} />
                 </div>
-                <p style={{ fontSize: 12, lineHeight: 1.5, margin: 0 }}>
-                  Ask in English or বাংলা. Try:
+                <div style={{ fontWeight: 700, fontSize: 15, color: 'var(--t)', marginBottom: 4 }}>
+                  How can I help you today?
+                </div>
+                <p style={{ fontSize: 12, color: 'var(--m)', margin: '0 0 16px', lineHeight: 1.4 }}>
+                  Ask about verified payments, draft clients, or check dashboard metrics.
                 </p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
+
+                {/* Quick Suggestion Chips */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
                   {[
-                    'Apex Global koto payment koreche?',
-                    'Give me a summary of dashboard leads',
-                    'Create a lead for Zenith Solutions with budget 5000',
-                    'Take me to invoices'
+                    'Show payment details for MK Electronics',
+                    'Draft a new client lead',
+                    'Summarize dashboard performance',
+                    'Show today’s follow-up leads'
                   ].map(prompt => (
                     <button
                       key={prompt}
                       type="button"
-                      onClick={() => {
-                        setInput(prompt);
-                      }}
+                      onClick={() => handleSend(null, prompt)}
                       style={{
                         background: 'var(--bg)',
                         border: '1px solid var(--l)',
-                        borderRadius: 10,
-                        padding: '6px 10px',
-                        fontSize: 11,
+                        borderRadius: 12,
+                        padding: '9px 13px',
+                        fontSize: 12,
                         textAlign: 'left',
                         cursor: 'pointer',
-                        color: 'var(--t)'
+                        color: 'var(--t)',
+                        transition: 'border-color 0.15s ease, background 0.15s ease'
+                      }}
+                      onMouseEnter={e => {
+                        e.currentTarget.style.borderColor = 'var(--p)';
+                      }}
+                      onMouseLeave={e => {
+                        e.currentTarget.style.borderColor = 'var(--l)';
                       }}
                     >
                       {prompt}
@@ -503,6 +624,7 @@ export function AICopilot() {
               </div>
             )}
 
+            {/* Chat Messages */}
             {messages.map((m, idx) => {
               const isUser = m.role === 'user';
               return (
@@ -512,60 +634,86 @@ export function AICopilot() {
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: isUser ? 'flex-end' : 'flex-start',
-                    gap: 4
+                    gap: 6
                   }}
                 >
-                  <div
-                    style={{
-                      maxWidth: '85%',
-                      padding: '10px 14px',
-                      borderRadius: isUser ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
-                      background: isUser ? 'var(--p)' : 'var(--bg)',
-                      color: isUser ? '#fff' : 'var(--t)',
-                      fontSize: 13,
-                      lineHeight: 1.45,
-                      whiteSpace: 'pre-wrap',
-                      wordBreak: 'break-word',
-                      boxShadow: isUser ? '0 4px 12px rgba(67, 24, 255, 0.2)' : 'none'
-                    }}
-                  >
-                    {m.content}
+                  {/* User Bubble */}
+                  {isUser && (
+                    <div
+                      style={{
+                        maxWidth: '85%',
+                        padding: '10px 15px',
+                        borderRadius: '18px 18px 4px 18px',
+                        background: 'linear-gradient(135deg, #4318FF 0%, #5422FF 100%)',
+                        color: '#ffffff',
+                        fontSize: 13.5,
+                        lineHeight: 1.5,
+                        wordBreak: 'break-word',
+                        boxShadow: '0 4px 14px rgba(67, 24, 255, 0.22)'
+                      }}
+                    >
+                      {m.content}
+                    </div>
+                  )}
 
-                    {/* Spoken Action Button for Assistant */}
-                    {!isUser && m.content && (
-                      <div style={{ marginTop: 6, display: 'flex', gap: 8, alignItems: 'center' }}>
-                        <button
-                          type="button"
-                          onClick={() => speakText(m.content)}
-                          style={{
-                            border: 0,
-                            background: 'transparent',
-                            color: 'var(--m)',
-                            cursor: 'pointer',
-                            fontSize: 11,
-                            padding: 0
-                          }}
-                          title="Listen to this message"
-                        >
-                          🔊 Listen
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  {/* Assistant Bubble */}
+                  {!isUser && (
+                    <div
+                      style={{
+                        maxWidth: '92%',
+                        padding: '12px 16px',
+                        borderRadius: '18px 18px 18px 4px',
+                        background: 'var(--bg)',
+                        border: '1px solid var(--l)',
+                        color: 'var(--t)',
+                        fontSize: 13,
+                        lineHeight: 1.55,
+                        wordBreak: 'break-word'
+                      }}
+                    >
+                      {formatContent(m.content)}
+
+                      {/* Assistant audio listen button */}
+                      {m.content && (
+                        <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <button
+                            type="button"
+                            onClick={() => speakText(m.content)}
+                            style={{
+                              border: 0,
+                              background: 'transparent',
+                              color: 'var(--m)',
+                              cursor: 'pointer',
+                              fontSize: 11,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: 0
+                            }}
+                            title="Listen aloud"
+                          >
+                            <SpeakerIcon size={12} />
+                            <span>Listen</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Confirmation Card for Pending Action */}
                   {m.action && m.action.actionId && (
                     <div
                       style={{
-                        width: '90%',
+                        width: '95%',
                         background: 'var(--c)',
-                        border: '1.5px solid #FFB547',
-                        borderRadius: 14,
-                        padding: '12px 14px',
-                        marginTop: 4,
-                        boxShadow: '0 4px 16px rgba(255, 181, 71, 0.15)'
+                        border: '1px solid rgba(255, 181, 71, 0.45)',
+                        borderRadius: 16,
+                        padding: '14px 16px',
+                        marginTop: 2,
+                        boxShadow: '0 6px 20px rgba(0, 0, 0, 0.12)'
                       }}
                     >
+                      {/* Top Header */}
                       <div
                         style={{
                           display: 'flex',
@@ -574,15 +722,20 @@ export function AICopilot() {
                           marginBottom: 8
                         }}
                       >
-                        <span style={{ fontSize: 11, fontWeight: 700, color: '#FFB547' }}>
-                          ⚡ ACTION CONFIRMATION REQUIRED
+                        <span style={{ fontSize: 10.5, fontWeight: 800, color: '#FFB547', letterSpacing: '0.4px' }}>
+                          ACTION CONFIRMATION
                         </span>
                         <span
                           style={{
                             fontSize: 10,
-                            padding: '2px 6px',
+                            padding: '2px 7px',
                             borderRadius: 6,
-                            background: m.action.status === 'confirmed' ? '#05CD99' : m.action.status === 'cancelled' ? '#EE5D50' : '#FFB547',
+                            background:
+                              m.action.status === 'confirmed'
+                                ? '#05CD99'
+                                : m.action.status === 'cancelled'
+                                ? '#EE5D50'
+                                : '#FFB547',
                             color: '#fff',
                             fontWeight: 700
                           }}
@@ -591,32 +744,35 @@ export function AICopilot() {
                         </span>
                       </div>
 
-                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--t)', marginBottom: 8 }}>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--t)', marginBottom: 10 }}>
                         {m.action.summary}
                       </div>
 
+                      {/* Details Box */}
                       {m.action.details && (
                         <div
                           style={{
-                            fontSize: 11,
+                            fontSize: 11.5,
                             color: 'var(--m)',
                             background: 'var(--bg)',
-                            borderRadius: 8,
-                            padding: 8,
-                            marginBottom: 10,
+                            borderRadius: 10,
+                            padding: '10px 12px',
+                            marginBottom: 12,
                             display: 'grid',
                             gridTemplateColumns: '1fr 1fr',
-                            gap: 4
+                            gap: 6
                           }}
                         >
                           {Object.entries(m.action.details).map(([k, v]) => (
                             <div key={k}>
-                              <b>{k}:</b> {String(v || '-')}
+                              <span style={{ textTransform: 'capitalize', color: 'var(--m)' }}>{k}: </span>
+                              <strong style={{ color: 'var(--t)' }}>{String(v || '-')}</strong>
                             </div>
                           ))}
                         </div>
                       )}
 
+                      {/* Action Triggers */}
                       {(!m.action.status || m.action.status === 'pending') && (
                         <div style={{ display: 'flex', gap: 8 }}>
                           <button
@@ -624,25 +780,40 @@ export function AICopilot() {
                             className="btn G"
                             disabled={confirmingId === m.action.actionId}
                             onClick={() => confirmAction(m.action.actionId)}
-                            style={{ flex: 1, padding: '7px 12px', fontSize: 12 }}
+                            style={{
+                              flex: 1,
+                              padding: '8px 14px',
+                              fontSize: 12,
+                              borderRadius: 10,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 6
+                            }}
                           >
-                            {confirmingId === m.action.actionId ? 'Executing...' : '✓ Confirm & Save'}
+                            <CheckIcon size={14} color="#fff" />
+                            <span>{confirmingId === m.action.actionId ? 'Executing...' : 'Confirm & Save'}</span>
                           </button>
                           <button
                             type="button"
                             className="btn o"
                             disabled={confirmingId === m.action.actionId}
                             onClick={() => cancelAction(m.action.actionId)}
-                            style={{ padding: '7px 12px', fontSize: 12 }}
+                            style={{
+                              padding: '8px 14px',
+                              fontSize: 12,
+                              borderRadius: 10
+                            }}
                           >
-                            ✕ Cancel
+                            Cancel
                           </button>
                         </div>
                       )}
 
                       {m.action.status === 'confirmed' && (
-                        <div style={{ color: '#05CD99', fontSize: 11, fontWeight: 600 }}>
-                          ✓ Confirmed and saved to MongoDB.
+                        <div style={{ color: '#05CD99', fontSize: 11.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <CheckIcon size={14} color="#05CD99" />
+                          <span>Action confirmed and saved to MongoDB.</span>
                         </div>
                       )}
                     </div>
@@ -658,22 +829,27 @@ export function AICopilot() {
                       style={{
                         background: 'var(--bg)',
                         border: '1px solid var(--p)',
-                        borderRadius: 16,
-                        padding: '4px 10px',
-                        fontSize: 11,
+                        borderRadius: 14,
+                        padding: '5px 12px',
+                        fontSize: 11.5,
                         color: 'var(--p)',
                         fontWeight: 700,
                         cursor: 'pointer',
-                        marginTop: 2
+                        marginTop: 2,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6
                       }}
                     >
-                      🔗 Open {m.navigation.label || 'Page'}
+                      <span>Open {m.navigation.label || 'Page'}</span>
+                      <span>→</span>
                     </button>
                   )}
                 </div>
               );
             })}
 
+            {/* Loading Indicator */}
             {loading && (
               <div
                 style={{
@@ -688,23 +864,23 @@ export function AICopilot() {
                   color: 'var(--m)'
                 }}
               >
-                <span>AI is thinking...</span>
+                <span>Copilot is analyzing...</span>
                 <span className="dots" style={{ display: 'inline-flex' }}>
-                  <i style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--p)' }} />
-                  <i style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--s)' }} />
+                  <i style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--p)' }} />
+                  <i style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--s)' }} />
                 </span>
               </div>
             )}
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Listening Indicator */}
+          {/* Listening State Banner */}
           {isListening && (
             <div
               style={{
                 background: 'rgba(238, 93, 80, 0.12)',
                 color: '#EE5D50',
-                padding: '6px 14px',
+                padding: '7px 16px',
                 fontSize: 12,
                 display: 'flex',
                 alignItems: 'center',
@@ -712,7 +888,10 @@ export function AICopilot() {
                 fontWeight: 600
               }}
             >
-              <span>🎙️ Listening in {lang === 'bn-BD' ? 'বাংলা' : 'English'}... Speak now</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#EE5D50' }} />
+                <span>Listening... Speak now</span>
+              </div>
               <button
                 type="button"
                 onClick={toggleListening}
@@ -733,26 +912,36 @@ export function AICopilot() {
           <form
             onSubmit={handleSend}
             style={{
-              padding: '10px 14px',
+              padding: '12px 16px',
               borderTop: '1px solid var(--l)',
-              background: 'var(--c)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6
+              background: 'var(--c)'
             }}
           >
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                background: 'var(--bg)',
+                border: '1px solid var(--l)',
+                borderRadius: 16,
+                padding: '4px 6px 4px 14px'
+              }}
+            >
               <input
                 type="text"
-                placeholder={lang === 'bn-BD' ? 'এখানে মেসেজ লিখুন বা বলুন...' : 'Ask or tell AI Copilot...'}
+                placeholder="Ask Copilot or dictate..."
                 value={input}
                 onChange={e => setInput(e.target.value)}
                 disabled={loading}
                 style={{
                   flex: 1,
-                  padding: '9px 12px',
-                  fontSize: 13,
-                  borderRadius: 12
+                  background: 'transparent',
+                  border: 'none',
+                  outline: 'none',
+                  fontSize: 13.5,
+                  color: 'var(--t)',
+                  padding: '8px 0'
                 }}
               />
 
@@ -761,41 +950,42 @@ export function AICopilot() {
                 type="button"
                 onClick={toggleListening}
                 style={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: 12,
+                  width: 32,
+                  height: 32,
+                  borderRadius: 10,
                   border: 0,
-                  background: isListening ? '#EE5D50' : 'var(--bg)',
-                  color: isListening ? '#fff' : 'var(--t)',
+                  background: isListening ? '#EE5D50' : 'transparent',
+                  color: isListening ? '#fff' : 'var(--m)',
                   cursor: 'pointer',
                   display: 'grid',
                   placeItems: 'center',
-                  fontSize: 16,
-                  transition: 'background 0.2s'
+                  transition: 'background 0.15s ease'
                 }}
-                title={isListening ? 'Stop listening' : 'Start voice recognition'}
+                title={isListening ? 'Stop recording' : 'Dictate using microphone'}
               >
-                🎙️
+                <MicIcon size={16} />
               </button>
 
               {/* Send Button */}
               <button
                 type="submit"
                 disabled={!input.trim() || loading}
-                className="btn"
                 style={{
-                  padding: '9px 14px',
-                  borderRadius: 12,
-                  opacity: !input.trim() || loading ? 0.5 : 1
+                  width: 34,
+                  height: 34,
+                  borderRadius: 10,
+                  border: 0,
+                  background: !input.trim() || loading ? 'var(--l)' : 'linear-gradient(135deg, #4318FF, #6AD2FF)',
+                  color: !input.trim() || loading ? 'var(--m)' : '#fff',
+                  cursor: !input.trim() || loading ? 'default' : 'pointer',
+                  display: 'grid',
+                  placeItems: 'center',
+                  transition: 'opacity 0.15s ease'
                 }}
+                title="Send"
               >
-                Send
+                <SendIcon size={14} />
               </button>
-            </div>
-
-            {/* Privacy notice */}
-            <div style={{ fontSize: 10, color: 'var(--m)', textAlign: 'center' }}>
-              Web Speech API runs inside Chrome. Audio is not saved to server.
             </div>
           </form>
         </div>
