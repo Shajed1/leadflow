@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     REPETITION_PENALTY: float = 1.2          # Penalizes repetition in beam search (> 1.0)
     NO_REPEAT_NGRAM_SIZE: int = 3            # Forbids repeating 3-grams
     DEFAULT_BEAM_SIZE: int = 5
+    DEFAULT_BEST_OF: int = 5                 # Number of candidates for decoding
+    BEST_OF: int = 5                         # Backward-compatible attribute alias
     DEFAULT_TEMPERATURE: float = 0.0         # Deterministic decoding; prevents temperature-fallback hallucinations
     DEFAULT_PATIENCE: float = 1.0
 
