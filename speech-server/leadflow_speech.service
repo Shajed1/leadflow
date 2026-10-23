@@ -1,0 +1,24 @@
+[Unit]
+Description=LeadFlow Private AI Speech Server (faster-whisper)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/leadflow-speech-server
+EnvironmentFile=/opt/leadflow-speech-server/.env
+ExecStart=/opt/leadflow-speech-server/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+
+# Sandboxing & Resource constraints
+CPUQuota=250%
+MemoryMax=2048M
+MemoryHigh=1800M
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

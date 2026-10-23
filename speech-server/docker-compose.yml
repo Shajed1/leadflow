@@ -1,0 +1,50 @@
+version: '3.8'
+
+services:
+  leadflow-speech:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: leadflow_speech_server
+    restart: unless-stopped
+    
+    # Strictly bind to 127.0.0.1 on the VPS host (NEVER expose to 0.0.0.0 on public internet)
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    env_file:
+      - .env
+
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - WHISPER_MODEL=small
+      - WHISPER_FALLBACK_MODEL=base
+      - WHISPER_DEVICE=cpu
+      - WHISPER_COMPUTE_TYPE=int8
+      - WHISPER_CPU_THREADS=2
+      - WHISPER_NUM_WORKERS=1
+      - MODEL_DOWNLOAD_ROOT=/app/models
+
+    volumes:
+      # Persistent model cache so models aren't re-downloaded when container restarts
+      - ./models:/app/models
+
+    # Strict resource bounds tailored for 4 vCPU / 8GB RAM Contabo VPS
+    # Guaranteed to NEVER starve FROZEX website, n8n, or system processes
+    deploy:
+      resources:
+        limits:
+          cpus: '2.5'
+          memory: 2048M
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+
+    # Docker healthcheck
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
