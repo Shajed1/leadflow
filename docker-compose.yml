@@ -1,0 +1,21 @@
+# Local production-like run: docker compose up --build  (set secrets in .env first)
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?set MONGO_PASSWORD in .env}
+    volumes: [mongo-data:/data/db]
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on: [mongo]
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      MONGODB_URI: mongodb://root:${MONGO_PASSWORD}@mongo:27017/leadflow?authSource=admin
+    ports: ["5000:5000"]
+volumes:
+  mongo-data:
