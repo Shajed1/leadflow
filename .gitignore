@@ -1,12 +1,22 @@
 node_modules
-.env*
+.env
+.env.*
+!.env.example
 .data
 dist
 .claude
-speech-server/.venv
-speech-server/models
-speech-server/benchmark_audio
-speech-server/.pytest_cache
-__pycache__
-*.pyc
+vault
 
+# Python (speech-server এর জন্য)
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+
+# OS/IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

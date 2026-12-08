@@ -1,12 +1,25 @@
 import express, { Router } from 'express';
 import { z } from 'zod';
-import { CopilotConversation, CopilotPendingAction, Lead } from './models.js';
+import mongoose from 'mongoose';
+import {
+  CopilotConversation,
+  CopilotPendingAction,
+  Lead,
+  User,
+  Attendance,
+  Payment,
+  Invoice,
+  Settings
+} from './models.js';
 import { auth, superAdminOnly } from './auth.js';
 import { v, rl, audit } from './security.js';
 import { cfg } from './config.js';
 import { executeTool } from './services/copilotTools.js';
 import { generateAIResponse } from './services/aiProvider.js';
 import { transcribeAudio, checkSpeechServerHealth, getSpeechDiagnostics } from './services/speechService.js';
+import { recalc } from './leads.js';
+import { nextInvoiceNumber } from './invoices.js';
+import { fmtMoney } from './invoicePdf.js';
 
 const r = Router();
 
@@ -326,6 +339,159 @@ r.post(
 
       result = { leadId: String(lead._id), status: lead.status };
       await audit(q, 'lead_status', lead.id, { status: p.newStatus, via: 'copilot' });
+    } else if (pending.actionType === 'mark_attendance') {
+      const p = pending.payload;
+      const agent = await User.findById(p.agentId);
+      if (!agent) return s.status(404).json({ error: 'Agent not found.' });
+
+      const att = await Attendance.findOneAndUpdate(
+        { agent: p.agentId, date: p.date },
+        { $set: { status: p.status, markedBy: q.user.id } },
+        { upsert: true, new: true, runValidators: true }
+      );
+
+      result = {
+        attendanceId: String(att._id),
+        agentId: p.agentId,
+        agentName: p.agentName || agent.name,
+        date: p.date,
+        status: p.status
+      };
+
+      await audit(q, 'attendance_marked', p.agentId, {
+        date: p.date,
+        status: p.status,
+        via: 'copilot'
+      });
+    } else if (pending.actionType === 'create_invoice') {
+      const p = pending.payload;
+      const lead = await Lead.findOne({ _id: p.leadId, deleted: false }).select('+feeCents +paidCents +payStatus');
+      if (!lead) return s.status(404).json({ error: 'Client or lead not found.' });
+      if (lead.status !== 'passed') return s.status(400).json({ error: 'Only passed leads can receive invoices.' });
+
+      // Enforce single open invoice rule
+      const openExists = await Invoice.exists({
+        lead: lead._id,
+        voided: false,
+        status: mongoose.trusted({ $in: ['requested', 'partial'] })
+      });
+      if (openExists) {
+        return s.status(409).json({ error: 'An open invoice already exists for this client.' });
+      }
+
+      const remaining = Math.max(0, (lead.feeCents || 0) - (lead.paidCents || 0));
+      if (p.amountDueCents > remaining) {
+        return s.status(400).json({ error: `Amount due exceeds remaining balance of ${fmtMoney(remaining, lead.currency)}` });
+      }
+
+      const settings = (await Settings.findOne({ key: 'main' })) || {};
+      const number = await nextInvoiceNumber();
+
+      const inv = await Invoice.create({
+        number,
+        lead: lead._id,
+        type: 'request',
+        status: 'requested',
+        currency: lead.currency || 'CAD',
+        totalFeeCents: lead.feeCents || 0,
+        amountDueCents: p.amountDueCents,
+        paidCents: 0,
+        alreadyPaidCents: lead.paidCents || 0,
+        dueDate: p.dueDate,
+        requestedMethod: p.requestedMethod || 'Bank transfer',
+        notes: p.notes || `Installment payment for ${lead.company}`,
+        createdBy: q.user.id,
+        approvedBy: q.user.id,
+        clientSnapshot: {
+          company: lead.company,
+          contact: lead.contact,
+          jobTitle: lead.jobTitle,
+          phone: lead.phone,
+          email: lead.email,
+          address: lead.address,
+          country: lead.country
+        },
+        companySnapshot: {
+          legalName: settings.companyLegalName,
+          address: settings.companyAddress,
+          email: settings.companyEmail,
+          phone: settings.companyPhone,
+          website: settings.companyWebsite,
+          taxNumber: settings.taxNumber,
+          taxLabel: settings.taxLabel
+        }
+      });
+
+      result = {
+        invoiceId: String(inv._id),
+        number: inv.number,
+        company: lead.company,
+        amountDueCents: inv.amountDueCents,
+        dueDate: inv.dueDate,
+        status: inv.status
+      };
+
+      await audit(q, 'invoice_requested', inv.id, {
+        number: inv.number,
+        amountDueCents: inv.amountDueCents,
+        via: 'copilot'
+      });
+    } else if (pending.actionType === 'record_payment') {
+      const p = pending.payload;
+      const lead = await Lead.findOne({ _id: p.leadId, deleted: false, status: 'passed' }).select('+feeCents +paidCents +payStatus');
+      if (!lead) return s.status(404).json({ error: 'Client or lead not found (or not marked as passed).' });
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      if (p.date > todayIso) {
+        return s.status(400).json({ error: 'Payment date cannot be in the future.' });
+      }
+
+      if (lead.paidCents + p.amountCents > lead.feeCents && !p.confirmOver) {
+        return s.status(409).json({ error: 'This payment exceeds the total contract fee', code: 'OVERPAY' });
+      }
+
+      let invId = p.invoiceId;
+      if (!invId) {
+        const openInvoices = await Invoice.find({
+          lead: lead._id,
+          voided: false,
+          status: mongoose.trusted({ $in: ['requested', 'partial'] })
+        });
+        if (openInvoices.length === 1) {
+          invId = openInvoices[0]._id;
+        }
+      }
+
+      const payment = await Payment.create({
+        lead: lead._id,
+        amountCents: p.amountCents,
+        date: p.date,
+        note: p.note,
+        method: p.method || 'Bank transfer',
+        reference: p.reference,
+        invoice: invId,
+        recordedBy: q.user.id
+      });
+
+      lead.log.push({ by: `${q.user.name} (via AI Copilot)`, text: `Payment of ${fmtMoney(p.amountCents, lead.currency)} recorded` });
+      await recalc(lead);
+
+      result = {
+        paymentId: String(payment._id),
+        leadId: String(lead._id),
+        company: lead.company,
+        amountCents: payment.amountCents,
+        paidCents: lead.paidCents,
+        payStatus: lead.payStatus,
+        linkedInvoiceId: invId ? String(invId) : null
+      };
+
+      await audit(q, 'payment_recorded', lead.id, {
+        amountCents: payment.amountCents,
+        method: payment.method,
+        invoice: invId,
+        via: 'copilot'
+      });
     } else {
       return s.status(400).json({ error: `Unknown action type: ${pending.actionType}` });
     }

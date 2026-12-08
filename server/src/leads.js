@@ -1,13 +1,13 @@
 import {Router} from 'express';import {z} from 'zod';import mongoose from 'mongoose';import {Lead,Payment,User,Settings,Invoice} from './models.js';import {auth,role,stepUp} from './auth.js';import {v,rl,audit,notify} from './security.js';import {cfg} from './config.js';
-const r=Router(),payR=Router(),idStr=z.string().regex(/^[a-f\d]{24}$/i),oid=z.object({id:idStr}),adm=q=>q.user.role==='admin',M='+feeCents +paidCents +payStatus',trusted=mongoose.trusted,today=()=>new Date().toISOString().slice(0,10);
+const r=Router(),payR=Router(),idStr=z.string().regex(/^[a-f\d]{24}$/i),oid=z.object({id:idStr}),adm=q=>Boolean(q.user&&(q.user.role==='admin'||q.user.role==='superadmin'||q.user.isSuperAdmin)),M='+feeCents +paidCents +payStatus',trusted=mongoose.trusted,today=()=>new Date().toISOString().slice(0,10);
 r.use(auth);payR.use(auth,role('admin'));
 const D=z.string().regex(/^\d{4}-\d{2}-\d{2}$/),T=z.string().regex(/^\d{2}:\d{2}$/),ST=z.enum(['pending','passed','failed','follow_up']),em=z.literal('');
 const base={company:z.string().min(1).max(120),contact:z.string().min(1).max(80),jobTitle:z.string().min(1).max(80),phone:z.string().regex(/^\+[1-9]\d{7,14}$/,'Use international format, e.g. +14165550123'),
 email:z.string().email().max(120).optional().or(em),address:z.string().min(1).max(240),website:z.string().url().max(200).optional().or(em),country:z.enum(['Canada','Australia','New Zealand','Bangladesh','Other']).optional(),
 timeZone:z.string().max(60).optional(),currency:z.enum(['CAD','AUD','NZD','BDT','USD']).optional(),meetingDate:D,meetingTime:T,notes:z.string().max(2000).optional(),priority:z.enum(['low','medium','high']).optional(),source:z.string().max(60).optional(),tags:z.array(z.string().max(30)).max(10).optional()};
-const out=(l,u)=>{const o=l.toObject?l.toObject():{...l};delete o.__v;if(u.role!=='admin'){delete o.feeCents;delete o.paidCents;delete o.payStatus;delete o.adminNotes}return o};
+const out=(l,u)=>{const o=l.toObject?l.toObject():{...l};delete o.__v;if(u.role!=='admin'&&u.role!=='superadmin'&&!u.isSuperAdmin){delete o.feeCents;delete o.paidCents;delete o.payStatus;delete o.adminNotes}return o};
 const scope=q=>adm(q)?{deleted:false}:{deleted:false,agent:q.user.id},find=(q,x={})=>{const c=Lead.find({...scope(q),...x});return adm(q)?c.select(M):c};
-const recalc=async l=>{
+export const recalc=async l=>{
 const a=await Payment.aggregate([{$match:{lead:l._id,voided:false}},{$group:{_id:null,t:{$sum:'$amountCents'}}}]);
 l.paidCents=a[0]?.t||0;l.payStatus=!l.paidCents?'unpaid':l.paidCents>=l.feeCents?'paid':'partial';await l.save();
 const invPays=await Payment.aggregate([{$match:{lead:l._id,voided:false,invoice:{$exists:true,$ne:null}}},{$group:{_id:'$invoice',t:{$sum:'$amountCents'}}}]);

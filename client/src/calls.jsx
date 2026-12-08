@@ -252,7 +252,8 @@ function SheetForm({ sheet, agents, onDone, onClose }) {
 
 export function Sheets() {
   const { user } = useA();
-  return user.role === "admin" ? <AdminSheets /> : <AgentSheetsPage />;
+  const adm = Boolean(user && (user.role === "admin" || user.role === "superadmin" || user.isSuperAdmin));
+  return adm ? <AdminSheets /> : <AgentSheetsPage />;
 }
 function AgentSheetsPage() {
   const [d, e] = useGet("/sheets");

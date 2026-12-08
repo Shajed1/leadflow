@@ -14,7 +14,8 @@ process.env.MONGOMS_DOWNLOAD_DIR = path.resolve(
 
 const { app } = await import('../src/app.js');
 const { cfg } = await import('../src/config.js');
-const { User, Lead, Payment, CopilotPendingAction, CopilotConversation } = await import('../src/models.js');
+const { User, Lead, Payment, Invoice, Attendance, AuditLog, Settings, CallLog, CopilotPendingAction, CopilotConversation } = await import('../src/models.js');
+const { resolveAgent, resolveLead, executeTool, getDhakaToday } = await import('../src/services/copilotTools.js');
 const { hash } = await import('../src/auth.js');
 
 let mem, superAdmin, regularAdmin, agentUser, testLead;
@@ -34,6 +35,8 @@ async function login(u, p = PW) {
 before(async () => {
   mem = await MongoMemoryServer.create();
   await mongoose.connect(mem.getUri('test-copilot'));
+  await Attendance.syncIndexes();
+  await Invoice.syncIndexes();
   const h = await hash(PW);
 
   await User.create([
@@ -419,4 +422,293 @@ test('voice-transcribe propagates upstream 400 when Whisper rejects invalid audi
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('requireDb returns HTTP 503 DATABASE_UNAVAILABLE when database is disconnected', async () => {
+  const origState = mongoose.connection._readyState;
+  mongoose.connection._readyState = 0;
+  try {
+    const res = await request(app).get('/api/v1/health');
+    assert.equal(res.status, 503);
+    assert.equal(res.body.ok, false);
+    assert.equal(res.body.db.connected, false);
+
+    const resApi = await request(app).get('/api/v1/copilot/status');
+    assert.equal(resApi.status, 503);
+    assert.equal(resApi.body.code, 'DATABASE_UNAVAILABLE');
+  } finally {
+    mongoose.connection._readyState = origState;
+  }
+});
+
+test('getPendingInvoices executes without CastError for all status variants', async () => {
+  await Invoice.create({
+    number: 'INV-2026-0088',
+    lead: testLead.id,
+    type: 'request',
+    status: 'requested',
+    currency: 'CAD',
+    amountDueCents: 50000,
+    totalFeeCents: 1000000,
+    dueDate: '2026-10-31',
+    createdBy: superAdmin.id,
+    approvedBy: superAdmin.id
+  });
+
+  // Default query (requested and partial)
+  const defRes = await executeTool('getPendingInvoices', {});
+  assert.ok(defRes.count >= 1);
+  assert.ok(Array.isArray(defRes.invoices));
+
+  // Explicit 'all'
+  const allRes = await executeTool('getPendingInvoices', { status: 'all' });
+  assert.ok(allRes.count >= 1);
+
+  // Explicit 'open'
+  const openRes = await executeTool('getPendingInvoices', { status: 'open' });
+  assert.ok(openRes.count >= 1);
+
+  // Explicit 'paid'
+  const paidRes = await executeTool('getPendingInvoices', { status: 'paid' });
+  assert.equal(paidRes.count, 0);
+
+  // Search by company
+  const compRes = await executeTool('getPendingInvoices', { company: 'Apex Global Technologies' });
+  assert.ok(compRes.count >= 1);
+  assert.equal(compRes.invoices[0].company, 'Apex Global Technologies');
+});
+
+test('resolveAgent resolves James by username @shajed123456, display name james, and ID', async () => {
+  const h = await hash(PW);
+  const james = await User.create({
+    name: 'james',
+    username: 'shajed123456',
+    role: 'agent',
+    passwordHash: h,
+    monthlyTarget: 30
+  });
+
+  const byUsername = await resolveAgent('shajed123456');
+  assert.equal(byUsername.resolved, true);
+  assert.equal(String(byUsername.agent._id), String(james._id));
+
+  const byAtUsername = await resolveAgent('@shajed123456');
+  assert.equal(byAtUsername.resolved, true);
+  assert.equal(String(byAtUsername.agent._id), String(james._id));
+
+  const byName = await resolveAgent('james');
+  assert.equal(byName.resolved, true);
+  assert.equal(String(byName.agent._id), String(james._id));
+
+  const byId = await resolveAgent(String(james._id));
+  assert.equal(byId.resolved, true);
+  assert.equal(String(byId.agent._id), String(james._id));
+
+  const notFound = await resolveAgent('nonexistent_agent_999');
+  assert.equal(notFound.resolved, false);
+  assert.equal(notFound.notFound, true);
+});
+
+test('resolveAgent and resolveLead safely handle ambiguous queries with candidate suggestions', async () => {
+  const h = await hash(PW);
+  const james2 = await User.create({
+    name: 'james',
+    username: 'jwilson',
+    role: 'agent',
+    passwordHash: h
+  });
+
+  try {
+    const ambig = await resolveAgent('james');
+    assert.equal(ambig.resolved, false);
+    assert.equal(ambig.ambiguous, true);
+    assert.ok(ambig.candidates.length >= 2);
+    assert.ok(ambig.candidates.some(c => c.username === '@shajed123456'));
+    assert.ok(ambig.candidates.some(c => c.username === '@jwilson'));
+  } finally {
+    await User.findByIdAndDelete(james2._id);
+  }
+});
+
+test('Attendance check, draft, confirmation, and DB persistence', async () => {
+  const james = await User.findOne({ username: 'shajed123456' });
+  assert.ok(james);
+
+  // Check initial attendance
+  const initial = await executeTool('getAgentAttendance', { agent: 'james' });
+  assert.equal(initial.found, false);
+  assert.equal(initial.status, 'Not Marked');
+
+  // Draft attendance
+  const draft = await executeTool('draftMarkAttendance', {
+    agent: 'james',
+    status: 'Present'
+  }, { user: superAdmin });
+
+  assert.equal(draft.actionRequired, 'confirmation');
+  assert.equal(draft.pendingAction.type, 'mark_attendance');
+  assert.match(draft.pendingAction.summary, /james/i);
+
+  // Confirm via endpoint
+  const { a, t } = await login('super1');
+  const resConfirm = await a
+    .post('/api/v1/copilot/confirm-action')
+    .set('X-CSRF-Token', t)
+    .send({ actionId: draft.pendingAction.actionId });
+
+  assert.equal(resConfirm.status, 200);
+  assert.equal(resConfirm.body.ok, true);
+  assert.equal(resConfirm.body.record.status, 'P');
+
+  // Verify in MongoDB
+  const saved = await Attendance.findOne({ agent: james._id, date: getDhakaToday() });
+  assert.ok(saved);
+  assert.equal(saved.status, 'P');
+  assert.equal(String(saved.markedBy), String(superAdmin._id));
+
+  // Verify in AuditLog
+  const auditEntry = await AuditLog.findOne({ action: 'attendance_marked', target: String(james._id) });
+  assert.ok(auditEntry);
+  assert.equal(auditEntry.meta.status, 'P');
+});
+
+test('Duplicate attendance protection: compound unique index and upsert updating', async () => {
+  const james = await User.findOne({ username: 'shajed123456' });
+  const today = getDhakaToday();
+
+  // Direct duplicate creation should be rejected by index
+  await assert.rejects(
+    async () => {
+      await Attendance.create({ agent: james._id, date: today, status: 'A' });
+    },
+    /E11000/
+  );
+
+  // Drafting and confirming an update cleanly modifies the existing day
+  const draft = await executeTool('draftMarkAttendance', {
+    agent: 'shajed123456',
+    status: 'Late'
+  }, { user: superAdmin });
+
+  const { a, t } = await login('super1');
+  const resConfirm = await a
+    .post('/api/v1/copilot/confirm-action')
+    .set('X-CSRF-Token', t)
+    .send({ actionId: draft.pendingAction.actionId });
+
+  assert.equal(resConfirm.status, 200);
+  assert.equal(resConfirm.body.record.status, 'L');
+
+  // Verify DB record count is still 1 and status is now 'L'
+  const count = await Attendance.countDocuments({ agent: james._id, date: today });
+  assert.equal(count, 1);
+  const updated = await Attendance.findOne({ agent: james._id, date: today });
+  assert.equal(updated.status, 'L');
+});
+
+test('Invoice and payment workflow with Jacob Roofing client', async () => {
+  const james = await User.findOne({ username: 'shajed123456' });
+
+  // Create Jacob Roofing client
+  const jacobLead = await Lead.create({
+    agent: james._id,
+    createdBy: superAdmin._id,
+    company: 'Jacob Roofing',
+    contact: 'Jacob Miller',
+    jobTitle: 'Owner',
+    phone: '+14165551234',
+    email: 'jacob@jacobroofing.com',
+    address: '123 Roof Ave, Toronto',
+    meetingDate: '2026-10-20',
+    meetingTime: '10:00',
+    status: 'passed',
+    feeCents: 500000, // $5,000
+    paidCents: 0,
+    payStatus: 'unpaid',
+    currency: 'CAD'
+  });
+
+  const { a, t } = await login('super1');
+
+  // 1. Draft invoice
+  const invDraft = await executeTool('draftCreateInvoice', {
+    company: 'Jacob Roofing',
+    amountDueCents: 200000,
+    dueDate: '2026-11-05'
+  }, { user: superAdmin });
+
+  assert.equal(invDraft.actionRequired, 'confirmation');
+  assert.equal(invDraft.pendingAction.type, 'create_invoice');
+
+  // 2. Confirm invoice
+  const resInv = await a
+    .post('/api/v1/copilot/confirm-action')
+    .set('X-CSRF-Token', t)
+    .send({ actionId: invDraft.pendingAction.actionId });
+
+  assert.equal(resInv.status, 200);
+  assert.ok(resInv.body.record.invoiceId);
+  const invoiceId = resInv.body.record.invoiceId;
+
+  // Verify single open invoice rule
+  const dupInv = await executeTool('draftCreateInvoice', {
+    company: 'Jacob Roofing',
+    amountDueCents: 100000
+  }, { user: superAdmin });
+  assert.match(dupInv.error, /open invoice already exists/i);
+
+  // 3. Draft payment
+  const payDraft = await executeTool('draftRecordPayment', {
+    company: 'Jacob Roofing',
+    amountCents: 200000,
+    method: 'Bank transfer'
+  }, { user: superAdmin });
+
+  assert.equal(payDraft.actionRequired, 'confirmation');
+  assert.equal(payDraft.pendingAction.type, 'record_payment');
+  assert.equal(payDraft.pendingAction.details.linkedInvoice, 'Yes');
+
+  // 4. Confirm payment
+  const resPay = await a
+    .post('/api/v1/copilot/confirm-action')
+    .set('X-CSRF-Token', t)
+    .send({ actionId: payDraft.pendingAction.actionId });
+
+  assert.equal(resPay.status, 200);
+  assert.equal(resPay.body.record.paidCents, 200000);
+  assert.equal(resPay.body.record.payStatus, 'partial');
+
+  // Verify lead recalculation in DB
+  const refreshedLead = await Lead.findById(jacobLead._id).select('+feeCents +paidCents +payStatus');
+  assert.equal(refreshedLead.paidCents, 200000);
+  assert.equal(refreshedLead.payStatus, 'partial');
+
+  // Verify invoice in DB is updated to 'paid'
+  const refreshedInv = await Invoice.findById(invoiceId);
+  assert.equal(refreshedInv.status, 'paid');
+  assert.equal(refreshedInv.paidCents, 200000);
+});
+
+test('End-to-end Copilot Chat handles attendance commands through tool pipeline', async () => {
+  const { a, t } = await login('super1');
+
+  // Query attendance
+  const resQuery = await a
+    .post('/api/v1/copilot/chat')
+    .set('X-CSRF-Token', t)
+    .send({ message: "Give today's attendance for James" });
+
+  assert.equal(resQuery.status, 200);
+  assert.match(resQuery.body.content, /James/i);
+
+  // Mark attendance
+  const resMark = await a
+    .post('/api/v1/copilot/chat')
+    .set('X-CSRF-Token', t)
+    .send({ message: 'Mark James present for today' });
+
+  assert.equal(resMark.status, 200);
+  assert.ok(resMark.body.action);
+  assert.equal(resMark.body.action.type, 'mark_attendance');
+  assert.match(resMark.body.action.summary, /james/i);
 });

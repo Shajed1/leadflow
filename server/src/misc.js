@@ -18,7 +18,7 @@ import { auth, role, stepUp } from "./auth.js";
 import { v, rl, audit, notify } from "./security.js";
 const idStr = z.string().regex(/^[a-f\d]{24}$/i),
   D = z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  adm = (q) => q.user.role === "admin",
+  adm = (q) => Boolean(q.user && (q.user.role === "admin" || q.user.role === "superadmin" || q.user.isSuperAdmin)),
   OID = (x) => new mongoose.Types.ObjectId(x),
   today = () => new Date().toISOString().slice(0, 10),
   ago = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);

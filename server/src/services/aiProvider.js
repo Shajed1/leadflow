@@ -2,23 +2,42 @@ import { cfg } from '../config.js';
 import { TOOL_DEFINITIONS } from './copilotTools.js';
 
 const SYSTEM_PROMPT = `You are the LeadFlow CRM Super Admin AI Copilot, powered by Mistral AI.
-You have direct access to backend CRM tools to inspect, search, and manage clients, leads, invoices, and payments.
+You have direct access to backend CRM tools to inspect, search, and manage clients, leads, invoices, payments, and agent attendance.
 
 CRM ARCHITECTURE & ENTITY MAPPING:
 - In this CRM, both sales prospects and active clients are managed inside the Leads system.
-- Leads with status "passed" represent converted, paying clients.
+- Leads with status "passed" represent converted, paying clients who can have invoices and payments recorded.
 - When a user asks to "add a client" or "create a lead":
   - If details (company name, contact person, budget/fee) are provided, call the draftLead tool immediately.
   - If details are missing, ask the Super Admin for: (1) Company Name, (2) Contact Person, (3) Estimated Fee/Budget.
 
-TOOL USAGE RULES:
-- Always call tools for factual CRM data. Never hallucinate or invent contract fees, payment balances, or dates.
+ATTENDANCE SYSTEM:
+- Sales agents have an attendance record per date with status 'Present' ('P'), 'Late' ('L'), or 'Absent' ('A').
+- When asked for an agent's attendance (e.g. "Give today's attendance for James" or "Check attendance for @shajed123456"):
+  - Call getAgentAttendance with the agent name or username.
+- When asked to mark attendance (e.g. "Mark James present for today" or "Mark @shajed123456 absent"):
+  - Call draftMarkAttendance with the agent name, status ('Present', 'Late', or 'Absent'), and optional date.
+  - This returns a confirmation card requiring Super Admin approval.
+- When asked for attendance history or reports:
+  - Call getAgentAttendanceHistory.
+- When asked for agent lists:
+  - Call getAgentList.
+
+INVOICES & PAYMENTS SYSTEM:
+- Invoices are created for passed leads.
+- To check invoices: call getPendingInvoices or getInvoiceDetails.
+- To create an invoice (e.g. "Create an invoice for Jacob Roofing for $500"):
+  - Call draftCreateInvoice with company name and amountDueCents.
+  - This returns a confirmation card requiring Super Admin approval.
+- To record a payment (e.g. "Record payment for Jacob Roofing, $500"):
+  - Call draftRecordPayment with company name and amountCents.
+  - This returns a confirmation card requiring Super Admin approval.
 - For payment balances or questions like "How much has [Company] paid?", call getPaymentSummary.
-- For dashboard metrics, call getDashboardSummary.
-- For follow-up reminders, call getFollowUpLeads.
-- For unpaid bills or invoices, call getPendingInvoices.
-- For navigation requests (e.g. "go to invoices", "open payments", "take me to leads"), call navigateDashboard.
-- Write actions (draftLead, draftUpdateLeadStatus) create a pending draft requiring explicit Super Admin confirmation.
+
+CRITICAL RULES:
+- Always call tools for factual CRM data. Never hallucinate or invent contract fees, payment balances, attendance, or dates.
+- Write actions (draftLead, draftUpdateLeadStatus, draftMarkAttendance, draftCreateInvoice, draftRecordPayment) NEVER modify the database immediately; they return a pending draft that the Super Admin must review and confirm.
+- If multiple agents or leads match a query, ask a concise clarification specifying the options.
 
 TONE & LOCALIZATION:
 - Communicate in clean, professional, concise English.
@@ -285,6 +304,72 @@ function callMockAI({ messages, tools }) {
       };
     }
 
+    if (resData?.found !== undefined && resData?.agent && resData?.statusLabel) {
+      return {
+        content: resData.found
+          ? `Attendance for ${resData.agent.name} (${resData.agent.username}) on ${resData.date}: ${resData.statusLabel}${resData.markedBy ? ` (marked by ${resData.markedBy})` : ''}.`
+          : `No attendance record found for ${resData.agent.name} (${resData.agent.username}) on ${resData.date} (Status: Not Marked).`,
+        toolCalls: null,
+        provider: 'mock'
+      };
+    }
+
+    if (resData?.range && resData?.summary && resData?.records) {
+      return {
+        content: `Attendance summary for ${resData.agent.name} (${resData.agent.username}) over last ${resData.range.days} days:\n• Present: ${resData.summary.present}\n• Late: ${resData.summary.late}\n• Absent: ${resData.summary.absent}\n• Total Marked: ${resData.summary.totalMarked}`,
+        toolCalls: null,
+        provider: 'mock'
+      };
+    }
+
+    if (resData?.agents && Array.isArray(resData.agents)) {
+      return {
+        content: `Active Sales Agents (${resData.count}):\n` + resData.agents.map(a => `• ${a.name} (${a.username}) - Target: ${a.monthlyTarget}`).join('\n'),
+        toolCalls: null,
+        provider: 'mock'
+      };
+    }
+
+    if (resData?.invoices && Array.isArray(resData.invoices)) {
+      if (resData.count === 0) {
+        return {
+          content: 'No invoices found matching your criteria in the CRM.',
+          toolCalls: null,
+          provider: 'mock'
+        };
+      }
+      return {
+        content: `Found ${resData.count} invoice(s):\n` + resData.invoices.map(i => `• ${i.number} - ${i.company}: ${i.amountDue} (${i.status.toUpperCase()}) - Due: ${i.dueDate}`).join('\n'),
+        toolCalls: null,
+        provider: 'mock'
+      };
+    }
+
+    if (resData?.invoice) {
+      const inv = resData.invoice;
+      return {
+        content: `Invoice ${inv.number} for ${inv.company}:\n• Amount Due: ${inv.amountDue}\n• Paid: ${inv.paid}\n• Status: ${inv.status.toUpperCase()}\n• Due Date: ${inv.dueDate}\n• Method: ${inv.requestedMethod}`,
+        toolCalls: null,
+        provider: 'mock'
+      };
+    }
+
+    if (resData?.ambiguous && resData?.candidates) {
+      return {
+        content: `${resData.message}\n` + resData.candidates.map(c => `• ${c.name || c.company} (${c.username || c.contact || c.id})`).join('\n'),
+        toolCalls: null,
+        provider: 'mock'
+      };
+    }
+
+    if (resData?.error) {
+      return {
+        content: resData.error,
+        toolCalls: null,
+        provider: 'mock'
+      };
+    }
+
     if (resData?.pendingAction) {
       const p = resData.pendingAction;
       return {
@@ -328,7 +413,115 @@ function callMockAI({ messages, tools }) {
     }
   }
 
-  // 1. Payment summary queries
+  // 1. Attendance queries
+  // Mark attendance
+  if (
+    /(?:mark|set|record)\s+([a-zA-Z0-9_@]+)\s+(?:as\s+)?(present|late|absent|p|l|a)/i.test(text) ||
+    /(?:mark|set)\s+(present|late|absent)\s+(?:for\s+)?([a-zA-Z0-9_@]+)/i.test(text)
+  ) {
+    let agent = 'james';
+    let status = 'Present';
+
+    const m1 = text.match(/(?:mark|set|record)\s+([a-zA-Z0-9_@]+)\s+(?:as\s+)?(present|late|absent|p|l|a)/i);
+    if (m1) {
+      agent = m1[1];
+      status = m1[2].toLowerCase().startsWith('p') ? 'Present' : m1[2].toLowerCase().startsWith('l') ? 'Late' : 'Absent';
+    } else {
+      const m2 = text.match(/(?:mark|set)\s+(present|late|absent)\s+(?:for\s+)?([a-zA-Z0-9_@]+)/i);
+      if (m2) {
+        status = m2[1].toLowerCase().startsWith('p') ? 'Present' : m2[1].toLowerCase().startsWith('l') ? 'Late' : 'Absent';
+        agent = m2[2];
+      }
+    }
+
+    return {
+      content: '',
+      toolCalls: [{
+        name: 'draftMarkAttendance',
+        args: { agent, status }
+      }],
+      provider: 'mock'
+    };
+  }
+
+  // Attendance history
+  if (/attendance history|history for\s+([a-zA-Z0-9_@]+)|([a-zA-Z0-9_@]+)('s)?\s+attendance history/i.test(text)) {
+    let agent = 'james';
+    const m = text.match(/(?:for|about)\s+([a-zA-Z0-9_@]+)/i) || text.match(/([a-zA-Z0-9_@]+)('s)?\s+attendance history/i);
+    if (m && m[1]) agent = m[1];
+    return {
+      content: '',
+      toolCalls: [{
+        name: 'getAgentAttendanceHistory',
+        args: { agent, days: 14 }
+      }],
+      provider: 'mock'
+    };
+  }
+
+  // Today's attendance
+  if (/attendance (?:for|of)\s+([a-zA-Z0-9_@]+)|([a-zA-Z0-9_@]+)('s)?\s+attendance|attendance/i.test(text) && !text.includes('mark') && !text.includes('history')) {
+    let agent = 'james';
+    const m = text.match(/(?:for|of)\s+([a-zA-Z0-9_@]+)/i) || text.match(/([a-zA-Z0-9_@]+)('s)?\s+attendance/i);
+    if (m && m[1]) agent = m[1];
+    return {
+      content: '',
+      toolCalls: [{
+        name: 'getAgentAttendance',
+        args: { agent }
+      }],
+      provider: 'mock'
+    };
+  }
+
+  // Agent list
+  if (/show agents|list agents|agent list|all agents/i.test(text)) {
+    return {
+      content: '',
+      toolCalls: [{ name: 'getAgentList', args: {} }],
+      provider: 'mock'
+    };
+  }
+
+  // 2. Invoice creation & Payment recording
+  if (/(?:create|issue|draft|request)\s+(?:an?\s+)?invoice/i.test(text)) {
+    let company = 'Jacob Roofing';
+    let amountCents = 50000;
+    const compMatch = lastMsg.content.match(/(?:for|company)\s+([A-Za-z0-9\s&.-]+?)(?:,|\bamount\b|\$|\bwith\b|\bdue\b|$)/i);
+    if (compMatch && compMatch[1]) company = compMatch[1].trim();
+    const amtMatch = text.match(/\$?([0-9,]+)/);
+    if (amtMatch) amountCents = parseInt(amtMatch[1].replace(/,/g, ''), 10) * 100;
+
+    return {
+      content: '',
+      toolCalls: [{
+        name: 'draftCreateInvoice',
+        args: { company, amountDueCents: amountCents }
+      }],
+      provider: 'mock'
+    };
+  }
+
+  if (/(?:record|add|log|receive)\s+(?:a\s+)?payment|paid\s+\$?([0-9,]+)/i.test(text)) {
+    let company = 'Jacob Roofing';
+    let amountCents = 50000;
+    const compMatch = lastMsg.content.match(/(?:for|from)\s+([A-Za-z0-9\s&.-]+?)(?:,|\bof\b|\$|\bamount\b|$)/i) ||
+                      lastMsg.content.match(/^([A-Za-z0-9\s&.-]+?)\s+paid/i);
+    if (compMatch && compMatch[1]) company = compMatch[1].trim();
+    const amtMatch = text.match(/\$?([0-9,]+)/);
+    if (amtMatch) amountCents = parseInt(amtMatch[1].replace(/,/g, ''), 10) * 100;
+
+    return {
+      content: '',
+      toolCalls: [{
+        name: 'draftRecordPayment',
+        args: { company, amountCents }
+      }],
+      provider: 'mock'
+    };
+  }
+
+  // 3. Payment summary queries
   if (
     /koto payment|payment koreche|payment info|payment details|how much paid|outstanding balance|remaining balance|client payment/i.test(text) ||
     (text.includes('payment') && (text.includes('koto') || text.includes('due') || text.includes('balance') || text.includes('show')))

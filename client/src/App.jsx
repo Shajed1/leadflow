@@ -31,6 +31,8 @@ import {
   ExportBtn,
   BulkBar,
 } from "./extra.jsx";
+
+export const isAdm = (u) => Boolean(u && (u.role === "admin" || u.role === "superadmin" || u.isSuperAdmin));
 const useHash = () => {
   const [h, setH] = useState(location.hash.slice(1));
   useEffect(() => {
@@ -227,7 +229,7 @@ function ForcePw() {
 function Shell() {
   const { user, logout } = useA(),
     h = useHash(),
-    adm = user.role === "admin" || user.role === "superadmin" || Boolean(user.isSuperAdmin),
+    adm = isAdm(user),
     [open, setOpen] = useState(false),
     [route, rid] = h.split("/");
   const nav = adm
@@ -509,7 +511,7 @@ function Dashboard() {
 }
 function Leads({ q0 = "" }) {
   const { user } = useA(),
-    adm = user.role === "admin",
+    adm = isAdm(user),
     [tab, setTab] = useState(""),
     [qi, setQi] = useState(q0),
     [q, setQ] = useState(q0),
@@ -736,7 +738,7 @@ function Leads({ q0 = "" }) {
 }
 function LeadModal({ id, onClose, onChange }) {
   const { user, toast, ask } = useA(),
-    adm = user.role === "admin",
+    adm = isAdm(user),
     [d, e, rl] = useGet("/leads/" + id),
     [pm, , rp] = useGet(adm ? `/leads/${id}/payments` : null),
     [invs, , ri] = useGet(adm ? `/invoices/lead/${id}` : null),
@@ -1205,7 +1207,7 @@ function LeadModal({ id, onClose, onChange }) {
 }
 function LeadForm({ lead, onDone }) {
   const { user, toast } = useA(),
-    adm = user.role === "admin",
+    adm = isAdm(user),
     [us] = useGet(adm ? "/users" : null),
     [st] = useGet("/settings"),
     [f, setF] = useState(
@@ -1477,7 +1479,7 @@ function Agents() {
             + Create admin
           </button>
         </div>
-        <T rows={d.users.filter((u) => u.role === "admin")} />
+        <T rows={d.users.filter((u) => isAdm(u))} />
       </div>
       {nu && (
         <NewUser
@@ -1515,7 +1517,7 @@ function Agents() {
 }
 function Profile({ id }) {
   const { user, toast, ask } = useA(),
-    adm = user.role === "admin",
+    adm = isAdm(user),
     [d, e, rl] = useGet("/analytics/agent/" + id),
     [at, , ra] = useGet(`/attendance/${id}?from=${ago(70)}`),
     [cr, setCr] = useState();

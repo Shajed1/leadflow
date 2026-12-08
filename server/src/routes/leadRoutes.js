@@ -1,1 +1,1 @@
-export { default, payR } from '../controllers/leadController.js';
+export { default, payR, recalc } from '../controllers/leadController.js';
